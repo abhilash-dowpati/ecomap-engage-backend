@@ -12,6 +12,7 @@ log = logging.getLogger('uvicorn.error')
 BASE = 'https://environment.data.gov.uk/flood-monitoring'
 SOURCES = {
  'river': (BASE+'/id/stations', {'lat':52.4862,'long':-1.8904,'dist':30,'parameter':'level','_limit':500}, 900),
+ 'river_extended': (BASE+'/id/stations', {'lat':52.4862,'long':-1.8904,'dist':40,'parameter':'level','_limit':1000}, 900),
  'flood': (BASE+'/id/floods', {}, 300),
  'air': ('https://air-quality-api.open-meteo.com/v1/air-quality', {'latitude':52.4862,'longitude':-1.8904,'current':'pm10,pm2_5,nitrogen_dioxide,ozone,european_aqi','timezone':'Europe/London'}, 3600),
  'boundaries': ('https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/Local_Authority_Districts_DEC_2025_Boundaries_UK_BGC/FeatureServer/0/query', {'where':"LAD25CD='E08000025'",'outFields':'*','outSR':4326,'f':'geojson'},86400),
@@ -263,7 +264,7 @@ def _position_polygon(lat, lon):
 
 @app.get("/api/v1/spatial/river-points")
 async def river_points():
- result=await collect("river")
+ result=await collect("river_extended")
  items=result["data"]["items"]
  features=[]
  for raw in items:
@@ -283,7 +284,7 @@ async def river_points():
     "observationType":"point_station","latestReadingStatus":"fetch_on_selection"}})
  return {"type":"FeatureCollection","features":features,
   "metadata":{"source":result["source"],"fetchedAt":result["fetchedAt"],"stale":result["stale"],
-    "spatialType":"Point","count":len(features),"notes":"Station positions; selected measure readings must be retrieved separately"}}
+    "spatialType":"Point","count":len(features),"searchRadiusKm":40,"parameter":"level","notes":"40 km search centred on Birmingham; retains stations even when their recent readings are unavailable. Selected readings are retrieved separately."}}
 
 async def _grid_chunk(client, positions):
  params={"latitude":",".join(str(lat) for lat,lon in positions),
