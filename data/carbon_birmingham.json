@@ -1,0 +1,97 @@
+{
+  "dataset": "Birmingham territorial greenhouse gas emissions per capita",
+  "source": "Office for National Statistics Explore Local Statistics; sourced from DESNZ UK local authority greenhouse gas emissions 2005–2024",
+  "sourceUrl": "https://www.ons.gov.uk/explore-local-statistics/api/v1/data.csv?indicator=greenhouse-gas-emissions&time=all",
+  "methodologyUrl": "https://www.ons.gov.uk/explore-local-statistics/indicators/greenhouse-gas-emissions",
+  "area": "Birmingham",
+  "areaCode": "E08000025",
+  "geography": "local_authority",
+  "metric": "territorial_ghg_per_capita",
+  "unit": "tCO2e/person/year",
+  "periodType": "calendar_year",
+  "latestYear": 2024,
+  "publicationDate": "2026-06-25",
+  "timeSeries": [
+    {
+      "year": 2005,
+      "value": 7.33
+    },
+    {
+      "year": 2006,
+      "value": 7.17
+    },
+    {
+      "year": 2007,
+      "value": 6.96
+    },
+    {
+      "year": 2008,
+      "value": 6.83
+    },
+    {
+      "year": 2009,
+      "value": 6.14
+    },
+    {
+      "year": 2010,
+      "value": 6.39
+    },
+    {
+      "year": 2011,
+      "value": 5.72
+    },
+    {
+      "year": 2012,
+      "value": 5.95
+    },
+    {
+      "year": 2013,
+      "value": 5.77
+    },
+    {
+      "year": 2014,
+      "value": 5.13
+    },
+    {
+      "year": 2015,
+      "value": 4.99
+    },
+    {
+      "year": 2016,
+      "value": 4.72
+    },
+    {
+      "year": 2017,
+      "value": 4.61
+    },
+    {
+      "year": 2018,
+      "value": 4.4
+    },
+    {
+      "year": 2019,
+      "value": 4.16
+    },
+    {
+      "year": 2020,
+      "value": 3.89
+    },
+    {
+      "year": 2021,
+      "value": 4.15
+    },
+    {
+      "year": 2022,
+      "value": 3.81
+    },
+    {
+      "year": 2023,
+      "value": 3.52
+    },
+    {
+      "year": 2024,
+      "value": 3.37
+    }
+  ],
+  "notes": "Annual published estimates, not live sensor readings. Local-authority average; not neighbourhood or point-source emissions."
+}
