@@ -10,6 +10,9 @@ import urllib.error
 ROOT = "https://ecomap-engage-backend-production.up.railway.app"
 PATHS = [
     "/api/v1/health",
+    "/api/v1/predictions/annual/carbon",
+    "/api/v1/predictions/annual/waste",
+    "/api/v1/predictions/flood-risk",
     "/api/v1/sources/status",
     "/api/v1/spatial/river-points",
     "/api/v1/spatial/aqi-grid",
@@ -47,6 +50,17 @@ for path in PATHS:
         results[path]={"passed":False}
         continue
     entry = {"passed":True}
+    if "/predictions/annual/" in path:
+        districts=payload.get("districts",[])
+        entry["districts"]=len(districts)
+        entry["available"]=sum(bool(d.get("available")) for d in districts)
+        entry["historicalYears"]=[d.get("historicalYears") for d in districts]
+        if len(districts)!=7:errors.append({"endpoint":path,"error":"Expected seven district forecast statuses"})
+        if any(x.get("available") and x.get("sourceForecastUsed") is not False for x in districts):
+            errors.append({"endpoint":path,"error":"Non-independent annual forecast found"})
+    if path.endswith("flood-risk"):
+        entry["available"]=payload.get("available")
+        if payload.get("available"):errors.append({"endpoint":path,"error":"Flood risk forecast must not run without historical event validation"})
     if path.endswith("sources/status"):
         layer_status=payload.get("layers",{})
         entry["sources"]={key:{"mode":v.get("dataType"),"retrievedAt":v.get("retrievedAt"),"period":v.get("reportingPeriod"),"stale":v.get("stale")} for key,v in layer_status.items()}
