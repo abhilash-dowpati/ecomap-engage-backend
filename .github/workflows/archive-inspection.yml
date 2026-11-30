@@ -1,0 +1,16 @@
+name: Inspect official historic flood warning archive
+on:
+  push:
+    paths: ["scripts/inspect_flood_archive.py", ".github/workflows/archive-inspection.yml"]
+  workflow_dispatch:
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Inspect archived flood warning field structure
+        run: python scripts/inspect_flood_archive.py
