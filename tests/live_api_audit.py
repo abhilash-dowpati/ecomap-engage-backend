@@ -48,7 +48,7 @@ for path in PATHS:
     entry = {"passed":True}
     if path.endswith("river-points"):
         entry["count"]=len(payload.get("features",[]))
-        if entry["count"]<1:errors.append({"endpoint":path,"error":"No station points returned"})
+        if entry["count"]<100:errors.append({"endpoint":path,"error":"Extended river station coverage below 100 points"})
     if path.endswith("aqi-grid"):
         entry["count"]=len(payload.get("features",[]))
         if entry["count"] != 63: errors.append({"endpoint":path,"error":"Expected 63 model sample cells"})
