@@ -230,3 +230,150 @@ async def carbon_emissions():
 @app.get('/api/v1/waste/management', description='Published Birmingham annual household waste recycling rates; not live')
 async def waste_management():
  return read_annual_dataset("waste_birmingham.json")
+
+
+# Spatial API: points, official warning polygons and sampled air-model grid.
+# Geometry attribution and timestamp are included with every response.
+from fastapi.responses import JSONResponse
+from urllib.parse import quote
+from datetime import timedelta
+from typing import Literal
+
+GRID_CENTER = (52.4862, -1.8904)
+GRID_SPACING = 0.1
+GRID_HALF_HEIGHT = 3
+GRID_HALF_WIDTH = 4
+GRID_VARIABLES = "european_aqi,pm2_5,pm10,nitrogen_dioxide,ozone"
+GRID_API = "https://air-quality-api.open-meteo.com/v1/air-quality"
+_grid_cache = {"until":None, "data":None}
+_grid_lock = asyncio.Lock()
+
+def _position_polygon(lat, lon):
+ half=GRID_SPACING/2
+ return {"type":"Polygon","coordinates":[[
+  [round(lon-half,5),round(lat-half,5)],
+  [round(lon+half,5),round(lat-half,5)],
+  [round(lon+half,5),round(lat+half,5)],
+  [round(lon-half,5),round(lat+half,5)],
+  [round(lon-half,5),round(lat-half,5)]
+ ]]}
+
+@app.get("/api/v1/spatial/river-points")
+async def river_points():
+ result=await collect("river")
+ items=result["data"]["items"]
+ features=[]
+ for raw in items:
+  try:
+   lat=float(raw["lat"]);lon=float(raw["long"])
+   if not (-90<=lat<=90 and -180<=lon<=180):continue
+  except (KeyError,ValueError,TypeError):continue
+  measures=raw.get("measures") or []
+  if isinstance(measures,dict):measures=[measures]
+  measure=next((m for m in measures if isinstance(m,dict) and m.get("parameter")=="level" and m.get("qualifier")=="Stage"),None)
+  if measure is None:
+   measure=next((m for m in measures if isinstance(m,dict) and m.get("parameter")=="level"),None)
+  features.append({"type":"Feature","geometry":{"type":"Point","coordinates":[lon,lat]},
+   "properties":{"stationReference":raw.get("stationReference"),"name":raw.get("label"),
+    "river":raw.get("riverName"),"town":raw.get("town"),"catchment":raw.get("catchmentName"),
+    "measure":measure,"status":raw.get("status"),"source":"Environment Agency",
+    "observationType":"point_station","latestReadingStatus":"fetch_on_selection"}})
+ return {"type":"FeatureCollection","features":features,
+  "metadata":{"source":result["source"],"fetchedAt":result["fetchedAt"],"stale":result["stale"],
+    "spatialType":"Point","count":len(features),"notes":"Station positions; selected measure readings must be retrieved separately"}}
+
+async def _grid_chunk(client, positions):
+ params={"latitude":",".join(str(lat) for lat,lon in positions),
+ "longitude":",".join(str(lon) for lat,lon in positions),
+ "current":GRID_VARIABLES,"hourly":GRID_VARIABLES,"past_days":7,"forecast_days":4,
+ "domains":"cams_europe","timeformat":"unixtime","timezone":"GMT"}
+ response=await client.get(GRID_API,params=params)
+ response.raise_for_status()
+ result=response.json()
+ data=result if isinstance(result,list) else [result]
+ if len(data)!=len(positions):raise ValueError("Air-model grid response size mismatch")
+ return data
+
+@app.get("/api/v1/spatial/aqi-grid")
+async def spatial_aqi_grid():
+ now=datetime.now(timezone.utc)
+ async with _grid_lock:
+  if _grid_cache["data"] is not None and _grid_cache["until"]>now:
+   return _grid_cache["data"]
+  positions=[(round(GRID_CENTER[0]+r*GRID_SPACING,4),round(GRID_CENTER[1]+c*GRID_SPACING,4))
+    for r in range(-GRID_HALF_HEIGHT,GRID_HALF_HEIGHT+1)
+    for c in range(-GRID_HALF_WIDTH,GRID_HALF_WIDTH+1)]
+  try:
+   async with httpx.AsyncClient(timeout=50,follow_redirects=True) as client:
+    batches=await asyncio.gather(*[_grid_chunk(client,positions[i:i+21]) for i in range(0,len(positions),21)])
+   values=[entry for batch in batches for entry in batch]
+   features=[]
+   for (lat,lon),reading in zip(positions,values):
+    if not isinstance(reading,dict):continue
+    features.append({"type":"Feature",
+     "geometry":_position_polygon(lat,lon),
+     "properties":{"sampleLatitude":lat,"sampleLongitude":lon,
+      "modelLatitude":reading.get("latitude"),"modelLongitude":reading.get("longitude"),
+      "current":reading.get("current"),"hourly":reading.get("hourly"),
+      "currentUnits":reading.get("current_units"),"hourlyUnits":reading.get("hourly_units"),
+      "source":"Open-Meteo / CAMS Europe","dataType":"model_estimate"}})
+   if not features:raise ValueError("Air-model grid has no usable samples")
+   result={"type":"FeatureCollection","features":features,
+    "metadata":{"source":GRID_API,"fetchedAt":now.isoformat(),"stale":False,
+     "spatialType":"sample_tile","count":len(features),"spacingDegrees":GRID_SPACING,
+     "historicalType":"model_reanalysis_or_forecast_archive",
+     "notes":"Rectangles visualise sample locations, not original atmospheric model grid cell boundaries. Forecast values are not measurements."}}
+   _grid_cache.update({"until":now+timedelta(minutes=30),"data":result})
+   return result
+  except (httpx.HTTPError,ValueError) as exc:
+   if _grid_cache["data"] is not None:
+    return {**_grid_cache["data"],"metadata":{**_grid_cache["data"]["metadata"],"stale":True,"staleReason":"Source unavailable"}}
+   log.warning("Grid source unavailable: %s",exc)
+   raise HTTPException(502,"CAMS modelled AQI grid unavailable")
+
+@app.get("/api/v1/spatial/flood-areas")
+async def spatial_flood_areas(limit:int=Query(25,ge=1,le=40)):
+ # Use official polygon boundaries: never draw a guessed buffer or centroid as an area.
+ warnings=await collect("flood")
+ items=[x for x in warnings["data"]["items"] if x.get("severityLevel") in (1,2,3)]
+ def region_match(item):
+  label=" ".join(str(item.get(k) or "") for k in ("description","eaAreaName"))
+  area=item.get("floodArea") or {}
+  if isinstance(area,dict):label+=" "+str(area.get("label") or "")
+  return any(x in label.lower() for x in ("birmingham","west midlands","warwickshire","worcestershire","solihull","coventry","staffordshire","shropshire"))
+ candidate=sorted(items,key=lambda x:(not region_match(x),x.get("severityLevel",4)))[:limit]
+ async def get_geometry(client,warning):
+  area=warning.get("floodArea") or {}
+  identifier=warning.get("floodAreaID") or (area.get("notation") if isinstance(area,dict) else None)
+  if not identifier:return None
+  url=BASE+"/id/floodAreas/"+quote(str(identifier),safe="")+"/polygon"
+  try:
+   response=await client.get(url,headers={"Accept":"application/geo+json, application/json"})
+   response.raise_for_status()
+   geo=response.json()
+   if geo.get("type") not in ("FeatureCollection","Feature","Polygon","MultiPolygon"):return None
+   return geo
+  except (httpx.HTTPError,ValueError,AttributeError):return None
+ features=[]
+ try:
+  async with httpx.AsyncClient(timeout=15,follow_redirects=True) as client:
+   geometries=await asyncio.gather(*(get_geometry(client,x) for x in candidate))
+  for item,geo in zip(candidate,geometries):
+   if not geo:continue
+   if geo["type"]=="FeatureCollection":
+    parts=[feature.get("geometry") for feature in geo.get("features",[])]
+   elif geo["type"]=="Feature":parts=[geo.get("geometry")]
+   else:parts=[geo]
+   for shape in parts:
+    if not isinstance(shape,dict) or shape.get("type") not in ("Polygon","MultiPolygon"):continue
+    features.append({"type":"Feature","geometry":shape,
+     "properties":{"severityLevel":item.get("severityLevel"),"description":item.get("description"),
+      "message":item.get("message"),"timeMessageChanged":item.get("timeMessageChanged"),
+      "floodArea":item.get("floodArea"),"source":"Environment Agency","dataType":"official_flood_area"}})
+ except httpx.HTTPError:pass
+ return {"type":"FeatureCollection","features":features,
+  "metadata":{"fetchedAt":warnings["fetchedAt"],"stale":warnings["stale"],"source":"Environment Agency",
+   "spatialType":"official_warning_polygon","warningsConsidered":len(candidate),
+   "unmappedWarnings":len(candidate)-len(geometries) if "geometries" in locals() else len(candidate),
+   "featureCount":len(features),"limited":len(items)>len(candidate),
+   "notes":"Only polygons returned by official service are included; missing polygons must not be interpreted as no risk."}}
