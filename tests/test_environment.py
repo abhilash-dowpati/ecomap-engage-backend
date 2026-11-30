@@ -14,7 +14,7 @@ class ModelTests(unittest.TestCase):
         self.now=datetime(2026,11,30,12,tzinfo=timezone.utc)
         start=(self.now-timedelta(hours=168)).timestamp()
         stamps=[int(start+3600*i) for i in range(169)]
-        vals=[27+6*np.sin(i/12)+2*np.sin(i/4) for i in range(len(stamps))]
+        vals=[27+14*np.sin(i/12)+3*np.sin(i/4) for i in range(len(stamps))]
         self.input={"time":stamps,"european_aqi":vals}
 
     def test_ridge_future_is_independently_trained(self):
