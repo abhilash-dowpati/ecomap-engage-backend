@@ -386,7 +386,7 @@ async def spatial_flood_areas(limit:int=Query(25,ge=1,le=40)):
 
 # Shared seven-district geometry, joined only to published authority-level values.
 WEST_MIDLANDS_CODES = {"E08000025","E08000026","E08000027","E08000028","E08000029","E08000030","E08000031"}
-SEVEN_LAD_BOUNDARIES = "https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/Local_Authority_Districts_December_2025_Boundaries_UK_BGC/FeatureServer/0/query"
+SEVEN_LAD_BOUNDARIES = "https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/Local_Authority_Districts_DEC_2025_Boundaries_UK_BGC/FeatureServer/0/query"
 _seven_area_cache = {"expires":None,"data":None}
 _seven_lock = asyncio.Lock()
 
