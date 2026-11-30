@@ -593,3 +593,40 @@ async def validate_spatial_records(include_predictions:bool=Query(False),method:
  checks["scope"]="Every returned item in the listed collections, not all historical records ever published"
  checks["disclaimer"]="Geometric/temporal validation and finite outputs are not proof of forecast accuracy"
  return checks
+
+
+# Source provenance / currency of the last successfully retrieved datasets.
+# 'Latest published' statistics must never be labelled real-time telemetry.
+@app.get("/api/v1/sources/status")
+async def source_status():
+ datasets = {
+  "river":{"key":"river_extended","publisher":"Environment Agency","mode":"near_real_time","refreshSeconds":900},
+  "flood":{"key":"flood","publisher":"Environment Agency","mode":"near_real_time","refreshSeconds":300},
+  "air":{"key":"air","publisher":"CAMS Europe / Open-Meteo","mode":"modelled","refreshSeconds":3600},
+ }
+ out={}
+ for layer,spec in datasets.items():
+  try:
+   record=await latest(spec["key"])
+   fetched=record.get("fetchedAt") if record else None
+   age=(datetime.now(timezone.utc)-datetime.fromisoformat(fetched)).total_seconds() if fetched else None
+   out[layer]={"publisher":spec["publisher"],"dataType":spec["mode"],
+      "retrievedAt":fetched,"retrievalAgeSeconds":round(age) if age is not None else None,
+      "refreshSeconds":spec["refreshSeconds"],
+      "stale":age is None or age>spec["refreshSeconds"]*2,
+      "sourceUrl":record.get("source") if record else None}
+  except Exception:
+   out[layer]={"publisher":spec["publisher"],"dataType":spec["mode"],"retrievedAt":None,"stale":True}
+ try:
+  with (PUBLIC_DATA/"west_midlands_7_areas.json").open("r",encoding="utf-8") as h:
+   annual=json.load(h)
+  for kind in ("carbon","waste"):
+   s=annual[kind]
+   out[kind]={"publisher":s["publisher"],"dataType":"official_published_annual",
+    "reportingPeriod":s["year"],"sourceUrl":s["sourceUrl"],
+    "stale":False,"note":"Latest version packaged with this deployment; publication updates require dataset verification and ingestion, not five-minute polling"}
+ except (OSError,KeyError,ValueError):
+  for kind in ("carbon","waste"):
+   out[kind]={"dataType":"official_published_annual","stale":True,
+    "note":"Published annual data unavailable; not real-time"}
+ return {"checkedAt":datetime.now(timezone.utc).isoformat(),"layers":out}
