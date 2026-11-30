@@ -156,7 +156,8 @@ async def river_observed_history(station_reference: str=Path(...), days:int=Quer
  return {'stationReference':station_reference,'source':'Environment Agency observed readings','historicalType':'actual_observations','days':days,'count':len(rows),'items':rows,'retrievedAt':datetime.now(timezone.utc).isoformat()}
 
 @app.get('/api/v1/predictions/river/{station_reference}')
-async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7,ge=3,le=14)):
+async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7,ge=3,le=14), method:str=Query('ridge')):
+ if method not in ('ridge','random_forest'):raise HTTPException(422,'Unknown model method')
  # An explicitly experimental one-step-ahead lag regression, with a held-out
  # chronological test and a persistence baseline. No prediction if evidence is thin.
  rows=await _station_readings(station_reference,days)
@@ -183,7 +184,9 @@ async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7
   y=np.array([p[1] for p in pairs],dtype=float)
   split=max(24,int(len(X)*.8))
   if len(X)-split<8: split=len(X)-8
-  model=Ridge(alpha=1.,fit_intercept=True).fit(X[:split],y[:split])
+  from sklearn.ensemble import RandomForestRegressor
+  model=Ridge(alpha=1.,fit_intercept=True) if method=='ridge' else RandomForestRegressor(n_estimators=48,max_depth=9,min_samples_leaf=2,random_state=42,n_jobs=1)
+  model.fit(X[:split],y[:split])
   predicted=model.predict(X[split:])
   error=float(np.mean(np.abs(predicted-y[split:])))
   persistence=float(np.mean(np.abs(X[split:,0]-y[split:])))
@@ -196,7 +199,7 @@ async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7
   raise HTTPException(503,'Prediction model could not be evaluated')
  return {'available':True,'experimental':True,'notOfficialWarning':True,
   'stationReference':station_reference,'source':'Environment Agency observed history',
-  'method':'Ridge autoregression (3 lags)','trainingSamples':split,'testSamples':len(X)-split,
+  'method':('Ridge' if method=='ridge' else 'Random Forest')+' autoregression (3 lags)','trainingSamples':split,'testSamples':len(X)-split,
   'validation':'Chronological holdout','testMAE':round(error,4),'persistenceMAE':round(persistence,4),
   'forecast':{'observedLast':rows[-1],'forecastAt':point_time,'value':round(forecast,4),'units':'same as selected station readings'},
   'cadenceMinutes':round(interval/60,1),'historyCount':len(rows)}
