@@ -101,6 +101,22 @@ if __name__=="__main__":
     unittest.main()
 
 class AnnualReadinessTests(unittest.TestCase):
+    def test_all_seven_have_20_years_of_official_carbon(self):
+        with (ROOT/"data"/"west_midlands_7_areas.json").open(encoding="utf8") as stream:
+            data=json.load(stream)
+        self.assertEqual(len(data["areas"]),7)
+        expected={str(y) for y in range(2005,2025)}
+        for area in data["areas"]:
+            self.assertEqual(set(area["carbon"]),expected,area["name"])
+            self.assertTrue(all(float(v)>=0 for v in area["carbon"].values()))
+
+    def test_waste_history_not_fabricated(self):
+        with (ROOT/"data"/"west_midlands_7_areas.json").open(encoding="utf8") as stream:
+            data=json.load(stream)
+        for area in data["areas"]:
+            result=annual_forecast(area.get("waste",{}),metric="waste")
+            self.assertFalse(result["available"],area["name"])
+
     def test_sparse_actual_carbon_does_not_fabricate_forecast(self):
         result=annual_forecast({"2024":3.4},metric="carbon")
         self.assertFalse(result["available"])
