@@ -110,6 +110,16 @@ class AnnualReadinessTests(unittest.TestCase):
             self.assertEqual(set(area["carbon"]),expected,area["name"])
             self.assertTrue(all(float(v)>=0 for v in area["carbon"].values()))
 
+    def test_carbon_forecasts_are_independent_with_rolling_holdout(self):
+        with (ROOT/"data"/"west_midlands_7_areas.json").open(encoding="utf8") as stream:
+            data=json.load(stream)
+        outputs=[annual_forecast(a["carbon"],metric="carbon",method="ridge",years_ahead=2) for a in data["areas"]]
+        for result in outputs:
+            self.assertTrue(result["available"],result)
+            self.assertFalse(result["sourceForecastUsed"])
+            self.assertEqual([p["year"] for p in result["forecasts"]],[2025,2026])
+            self.assertLessEqual(result["validation"]["MAE"],result["validation"]["persistenceMAE"])
+
     def test_waste_history_not_fabricated(self):
         with (ROOT/"data"/"west_midlands_7_areas.json").open(encoding="utf8") as stream:
             data=json.load(stream)
