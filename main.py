@@ -200,3 +200,33 @@ async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7
   'validation':'Chronological holdout','testMAE':round(error,4),'persistenceMAE':round(persistence,4),
   'forecast':{'observedLast':rows[-1],'forecastAt':point_time,'value':round(forecast,4),'units':'same as selected station readings'},
   'cadenceMinutes':round(interval/60,1),'historyCount':len(rows)}
+
+
+# Published local-authority annual records, supplied as versioned source-cited files.
+# Kept distinct from live environmental telemetry and forecast products.
+from pathlib import Path as FilesystemPath
+import json
+
+PUBLIC_DATA = FilesystemPath(__file__).resolve().parent / "data"
+
+def read_annual_dataset(filename):
+ try:
+  with (PUBLIC_DATA / filename).open("r", encoding="utf-8") as stream:
+   dataset = json.load(stream)
+  if dataset.get("areaCode") != "E08000025":
+   raise ValueError("Unexpected local authority")
+  points = dataset.get("timeSeries", [])
+  if not isinstance(points, list) or not points:
+   raise ValueError("Dataset lacks records")
+  return dataset
+ except (OSError, json.JSONDecodeError, ValueError):
+  log.exception("Cannot read validated annual dataset: %s", filename)
+  raise HTTPException(503,"Annual records unavailable")
+
+@app.get('/api/v1/carbon/emissions', description='Published Birmingham annual territorial greenhouse-gas emissions per person; not live')
+async def carbon_emissions():
+ return read_annual_dataset("carbon_birmingham.json")
+
+@app.get('/api/v1/waste/management', description='Published Birmingham annual household waste recycling rates; not live')
+async def waste_management():
+ return read_annual_dataset("waste_birmingham.json")
