@@ -19,6 +19,9 @@ PATHS = [
     "/api/v1/spatial/flood-areas",
     "/api/v1/spatial/flood-snapshot-trend",
     "/api/v1/validation/spatial",
+    "/api/v1/validation/spatial?include_predictions=true&method=ridge",
+    "/api/v1/predictions/aqi-grid?variable=european_aqi&horizon=24&method=ridge",
+    "/api/v1/predictions/aqi-grid?variable=european_aqi&horizon=24&method=random_forest",
     "/api/v1/predictions/aqi?latitude=52.4862&longitude=-1.8904&variable=european_aqi&horizon=24&method=ridge",
     "/api/v1/predictions/aqi?latitude=52.4862&longitude=-1.8904&variable=european_aqi&horizon=24&method=random_forest",
 ]
@@ -61,12 +64,24 @@ for path in PATHS:
         entry["unmapped"]=payload.get("metadata",{}).get("unmappedWarnings")
     if path.endswith("flood-snapshot-trend"):
         entry["count"]=len(payload.get("points",[]))
-    if path.endswith("validation/spatial"):
+    if path.endswith("validation/spatial") or "/validation/spatial?" in path:
         entry["groups"]={k:{"checked":v.get("checked"),"failed":v.get("failed"),"error":v.get("error")}
                          for k,v in payload.items() if isinstance(v,dict)}
         for k,v in entry["groups"].items():
             if v.get("failed") or v.get("error"):
                 errors.append({"endpoint":path,"error":f"{k}: {v}"})
+    if "/predictions/aqi-grid?" in path:
+        entry["count"]=len(payload.get("features",[]))
+        entry["meta"]=payload.get("metadata",{})
+        if entry["count"]!=63:errors.append({"endpoint":path,"error":"Expected 63 historical-trained grid predictions"})
+        for ix,feature in enumerate(payload.get("features",[])):
+            props=feature.get("properties",{})
+            try:
+                val=float(props["predictedValue"])
+                valid=props.get("sourceForecastUsed") is False and val>=0 and val<10000
+            except (ValueError,TypeError,KeyError):
+                valid=False
+            if not valid:errors.append({"endpoint":path,"error":"Invalid predicted grid cell "+str(ix)})
     if "/predictions/aqi?" in path:
         entry["available"]=payload.get("available")
         entry["model"]=payload.get("model")
