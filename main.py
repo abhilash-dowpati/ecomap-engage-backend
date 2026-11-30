@@ -382,3 +382,61 @@ async def spatial_flood_areas(limit:int=Query(25,ge=1,le=40)):
    "unmappedWarnings":len(candidate)-len(geometries) if "geometries" in locals() else len(candidate),
    "featureCount":len(features),"limited":len(items)>len(candidate),
    "notes":"Only polygons returned by official service are included; missing polygons must not be interpreted as no risk."}}
+
+
+# Shared seven-district geometry, joined only to published authority-level values.
+WEST_MIDLANDS_CODES = {"E08000025","E08000026","E08000027","E08000028","E08000029","E08000030","E08000031"}
+SEVEN_LAD_BOUNDARIES = "https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/Local_Authority_Districts_December_2025_Boundaries_UK_BGC/FeatureServer/0/query"
+_seven_area_cache = {"expires":None,"data":None}
+_seven_lock = asyncio.Lock()
+
+@app.get("/api/v1/spatial/seven-authorities")
+async def seven_authorities():
+ now=datetime.now(timezone.utc)
+ async with _seven_lock:
+  if _seven_area_cache["data"] is not None and _seven_area_cache["expires"]>now:
+   return _seven_area_cache["data"]
+  ids=",".join("'"+code+"'" for code in sorted(WEST_MIDLANDS_CODES))
+  # Live ONS ArcGIS boundary service; do not substitute approximate polygons.
+  params={"where":"LAD25CD IN ("+ids+")","outFields":"LAD25CD,LAD25NM",
+   "outSR":4326,"f":"geojson"}
+  try:
+   async with httpx.AsyncClient(timeout=35,follow_redirects=True) as client:
+    response=await client.get(SEVEN_LAD_BOUNDARIES,params=params)
+    response.raise_for_status()
+    raw=response.json()
+   if raw.get("type")!="FeatureCollection":raise ValueError("Non GeoJSON authority response")
+   features=[]
+   for feature in raw.get("features",[]):
+    props=feature.get("properties") or {}
+    code=props.get("LAD25CD") or props.get("lad25cd")
+    geometry=feature.get("geometry")
+    if code in WEST_MIDLANDS_CODES and geometry and geometry.get("type") in ("Polygon","MultiPolygon"):
+     features.append({"type":"Feature","geometry":geometry,
+      "properties":{"areaCode":code,"name":props.get("LAD25NM") or props.get("lad25nm"),
+      "source":"ONS Local Authority Districts Dec 2025"}})
+   if not features:raise ValueError("No seven-authority geometries")
+   result={"type":"FeatureCollection","features":features,
+    "metadata":{"source":SEVEN_LAD_BOUNDARIES,"fetchedAt":now.isoformat(),
+     "count":len(features),"missingAreaCodes":sorted(WEST_MIDLANDS_CODES-{x["properties"]["areaCode"] for x in features}),
+     "notes":"Official district polygons; no estimated boundaries.","stale":False}}
+   _seven_area_cache.update({"expires":now+timedelta(hours=24),"data":result})
+   return result
+  except (httpx.HTTPError,ValueError,TypeError) as exc:
+   if _seven_area_cache["data"] is not None:
+    previous=_seven_area_cache["data"]
+    return {**previous,"metadata":{**previous["metadata"],"stale":True}}
+   log.warning("Seven authority boundaries unavailable: %s",exc)
+   raise HTTPException(502,"Official authority boundaries unavailable")
+
+@app.get("/api/v1/areas/seven-district-statistics")
+async def seven_district_statistics():
+ try:
+  with (PUBLIC_DATA/"west_midlands_7_areas.json").open("r",encoding="utf-8") as stream:
+   dataset=json.load(stream)
+  areas=dataset.get("areas",[])
+  if {x.get("code") for x in areas} != WEST_MIDLANDS_CODES:
+   raise ValueError("Seven-authority dataset code mismatch")
+  return dataset
+ except (OSError,ValueError,json.JSONDecodeError):
+  raise HTTPException(503,"Area-comparison dataset unavailable")
