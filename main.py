@@ -464,3 +464,37 @@ async def flood_snapshot_trend(limit:int=Query(100,ge=1,le=100)):
   "collectionEnd":result[-1]["capturedAt"] if result else None,
   "points":result,
   "caveat":"Only times when EcoMap collected the feed are available. Do not infer no flood warnings for earlier gaps or use as a forecast."}
+
+
+# AQI forecasts: calculated by this service using past modelled historical data.
+# Only historical hours are sent into the local regression: source forecasts are not used.
+from aqi_forecast import train_aqi_forecast, FIELDS
+from fastapi import Path as UrlPath
+
+@app.get("/api/v1/predictions/aqi")
+async def aqi_prediction(
+ latitude:float=Query(52.4862,ge=51.9,le=53.1),
+ longitude:float=Query(-1.8904,ge=-2.7,le=-1.1),
+ variable:str=Query("european_aqi"),
+ horizon:int=Query(24),
+):
+ if variable not in FIELDS or horizon not in (24,48,72):
+  raise HTTPException(422,"Unsupported AQI variable or forecast horizon")
+ params={"latitude":latitude,"longitude":longitude,
+  "hourly":variable,"past_days":7,"forecast_days":1,
+  "domains":"cams_europe","timeformat":"unixtime","timezone":"GMT"}
+ try:
+  async with httpx.AsyncClient(timeout=35,follow_redirects=True) as client:
+   response=await client.get(GRID_API,params=params)
+   response.raise_for_status()
+   data=response.json()
+  if not isinstance(data.get("hourly"),dict):raise ValueError("Missing historical hours")
+ except (httpx.HTTPError,ValueError,AttributeError):
+  raise HTTPException(502,"Historical CAMS input unavailable")
+ output=train_aqi_forecast(data["hourly"],variable,horizon)
+ output["location"]={"latitude":latitude,"longitude":longitude}
+ output["historicalSource"]="Open-Meteo CAMS Europe historical model estimates"
+ output["historicalSourceUrl"]=str(response.url)
+ output["fittedAt"]=datetime.now(timezone.utc).isoformat()
+ output["disclaimer"]="Independent fitted forecast, experimental, not an air-quality warning. Model holdout is evaluated one hour ahead, not at forecast horizon."
+ return output
