@@ -20,7 +20,9 @@
     "publisher": "Defra Local Authority Collected Waste Management",
     "sourceUrl": "https://www.gov.uk/government/statistics/local-authority-collected-waste-management-annual-results/local-authority-collected-waste-management-annual-results-202425",
     "comparisonUrl": "https://recycle.co.uk/research/council-rates/regions/west-midlands/",
-    "dateType": "published annual"
+    "dateType": "published annual",
+    "historicalReference": "https://res.cloudinary.com/commonplace-digital-limited/image/upload/v1753102536/projects/632366646236e4996f1a61a4/media-upload/Our%20Draft%20Waste%20Strategy%20-%20PDF.pdf/o3eq9lgwucrjhwwncwkk.pdf",
+    "notes": "2023/24 comparison available for six verified districts; Solihull 2023/24 omitted until verified."
   },
   "areas": [
     {
@@ -30,6 +32,7 @@
         "2024": 3.4
       },
       "waste": {
+        "2023/24": 22.7,
         "2024/25": 20.3
       }
     },
@@ -40,6 +43,7 @@
         "2024": 3.3
       },
       "waste": {
+        "2023/24": 34.2,
         "2024/25": 32
       }
     },
@@ -50,6 +54,7 @@
         "2024": 3
       },
       "waste": {
+        "2023/24": 37.5,
         "2024/25": 39.2
       }
     },
@@ -60,6 +65,7 @@
         "2024": 3.4
       },
       "waste": {
+        "2023/24": 26.8,
         "2024/25": 30.6
       }
     },
@@ -80,6 +86,7 @@
         "2024": 3.3
       },
       "waste": {
+        "2023/24": 32.3,
         "2024/25": 32.3
       }
     },
@@ -90,6 +97,7 @@
         "2024": 3.2
       },
       "waste": {
+        "2023/24": 37.2,
         "2024/25": 32.7
       }
     }
