@@ -440,3 +440,27 @@ async def seven_district_statistics():
   return dataset
  except (OSError,ValueError,json.JSONDecodeError):
   raise HTTPException(503,"Area-comparison dataset unavailable")
+
+
+@app.get("/api/v1/spatial/flood-snapshot-trend")
+async def flood_snapshot_trend(limit:int=Query(100,ge=1,le=100)):
+ # Operational collection history, NOT a comprehensive historic flood archive.
+ async with await connect() as conn:
+  cur=await conn.execute(
+   "SELECT fetched_at,payload FROM environmental_snapshots WHERE layer=%s ORDER BY fetched_at DESC LIMIT %s",
+   ("flood",limit))
+  rows=await cur.fetchall()
+ result=[]
+ for stamp,document in reversed(rows):
+  items=document.get("items",[]) if isinstance(document,dict) else []
+  if not isinstance(items,list):continue
+  active=[x for x in items if str(x.get("severityLevel")) in ("1","2","3")]
+  result.append({"capturedAt":stamp.isoformat(),"warningCount":len(active),
+   "severity1":sum(str(x.get("severityLevel"))=="1" for x in active),
+   "severity2":sum(str(x.get("severityLevel"))=="2" for x in active),
+   "severity3":sum(str(x.get("severityLevel"))=="3" for x in active)})
+ return {"datasetType":"stored_polling_snapshots","source":"Environment Agency warning feed snapshots",
+  "collectionStart":result[0]["capturedAt"] if result else None,
+  "collectionEnd":result[-1]["capturedAt"] if result else None,
+  "points":result,
+  "caveat":"Only times when EcoMap collected the feed are available. Do not infer no flood warnings for earlier gaps or use as a forecast."}
