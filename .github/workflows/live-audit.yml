@@ -1,0 +1,20 @@
+name: Production environmental layer audit
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  live-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allow Railway build and startup
+        run: sleep 30
+      - name: Run live API audit
+        run: python tests/live_api_audit.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ecomap-live-audit
+          path: live_audit_report.json
+          if-no-files-found: ignore
