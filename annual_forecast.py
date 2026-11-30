@@ -23,6 +23,39 @@ def annual_forecast(records,metric="carbon",method="ridge",years_ahead=1):
  years=np.asarray([r[0] for r in rows],dtype=int);y=np.asarray([r[1] for r in rows],dtype=float)
  if not np.all(np.diff(years)==1):
   return {"available":False,"reason":"Historical annual sequence has gaps; no interpolated values used","historyCount":len(rows)}
+ # Long annual carbon emissions have a secular downward trend. A fixed 5-year
+ # calendar-time Ridge model is validated on the last two years using rolling
+ # origin (the target year's value never enters its own training window).
+ # This is not a forecast copied from the data source.
+ if metric=="carbon" and method=="ridge":
+  window=5
+  actual=[];forecast=[];persistence=[]
+  for idx in range(len(y)-2,len(y)):
+   model=Ridge(alpha=0.05)
+   window_years=years[idx-window:idx].astype(float)
+   window_values=y[idx-window:idx]
+   model.fit((window_years-window_years[0]).reshape(-1,1),window_values)
+   prediction=float(model.predict([[years[idx]-window_years[0]]])[0])
+   actual.append(y[idx]);forecast.append(prediction);persistence.append(y[idx-1])
+  mae=float(np.mean(np.abs(np.asarray(forecast)-actual)))
+  baseline=float(np.mean(np.abs(np.asarray(persistence)-actual)))
+  validation={"MAE":round(mae,4),"persistenceMAE":round(baseline,4),
+              "holdoutYears":[int(v) for v in years[-2:]],
+              "evaluation":"Two rolling-origin one-year predictions; fixed five-year Ridge trend"}
+  if mae>baseline:
+   return {"available":False,"reason":"Five-year calendar Ridge failed to beat year-to-year persistence",
+     "historyCount":len(rows),"validation":validation}
+  recent_years=years[-window:].astype(float)
+  trend=Ridge(alpha=0.05)
+  trend.fit((recent_years-recent_years[0]).reshape(-1,1),y[-window:])
+  future=[{"year":int(years[-1]+i),
+           "value":round(max(0,float(trend.predict([[years[-1]+i-recent_years[0]]])[0])),3)}
+          for i in range(1,years_ahead+1)]
+  return {"available":True,"model":"Ridge 5-year rolling annual trend",
+   "type":"experimental_annual_ml","sourceForecastUsed":False,
+   "historyCount":len(rows),"trainingYears":[int(years[0]),int(years[-1])],
+   "validation":validation,"forecasts":future,
+   "caveat":"Two-year rolling-origin holdout; annual atmospheric emissions may shift unexpectedly. Not an official DESNZ future statistic."}
  X=np.asarray([[y[i-1],y[i-2],(years[i]-years[0])/10] for i in range(2,len(y))]);target=y[2:]
  def model():return Ridge(alpha=4.0) if method=="ridge" else RandomForestRegressor(n_estimators=60,max_depth=3,min_samples_leaf=2,random_state=7,n_jobs=1)
  m=model();m.fit(X[:-2],target[:-2]);prediction=m.predict(X[-2:])
