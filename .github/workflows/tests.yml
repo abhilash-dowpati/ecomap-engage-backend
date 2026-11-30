@@ -1,0 +1,19 @@
+name: Dataset and ML tests
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install model and test dependencies
+        run: pip install numpy==2.2.6 scikit-learn==1.7.2
+      - name: Check Python modules
+        run: python -m compileall -q main.py aqi_forecast.py validation.py
+      - name: Run environmental record and model tests
+        run: python -m unittest discover -s tests -v
