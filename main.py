@@ -542,3 +542,50 @@ async def aqi_grid_predictions(variable:str=Query("european_aqi"),horizon:int=Qu
    "disclaimer":"Experimental predictions, not official environmental alerts"}}
   if entries:_aqi_predictions_cache[key]={"expires":now+timedelta(minutes=30),"payload":payload}
   return payload
+
+
+# On-demand full-record audit. These checks validate shapes, ranges and model outputs;
+# scientific source provenance and forecast calibration require separate review.
+from validation import validate_points, validate_grid, validate_areas, validate_predictions
+
+@app.get("/api/v1/validation/spatial")
+async def validate_spatial_records(include_predictions:bool=Query(False),method:str=Query("ridge")):
+ if method not in ("ridge","random_forest"):
+  raise HTTPException(422,"Unsupported model method")
+ checks={}
+ try:
+  stations=await river_points()
+  checks["riverStations"]=await asyncio.to_thread(validate_points,stations)
+ except Exception as exc:
+  checks["riverStations"]={"error":str(exc)}
+ try:
+  boundaries=await seven_authorities()
+  annual=await seven_district_statistics()
+  checks["sevenDistricts"]=await asyncio.to_thread(validate_areas,boundaries,annual)
+ except Exception as exc:
+  checks["sevenDistricts"]={"error":str(exc)}
+ grid=None
+ try:
+  grid=await spatial_aqi_grid()
+  checks["aqiGrid"]=await asyncio.to_thread(validate_grid,grid)
+ except Exception as exc:
+  checks["aqiGrid"]={"error":str(exc)}
+ try:
+  areas=await spatial_flood_areas(limit=40)
+  invalid=[]
+  for i,feature in enumerate(areas.get("features",[])):
+   geometry=feature.get("geometry") or {}
+   props=feature.get("properties") or {}
+   if geometry.get("type") not in ("Polygon","MultiPolygon") or str(props.get("severityLevel")) not in ("1","2","3"):
+    invalid.append({"index":i,"reason":"Invalid official warning geometry or severity"})
+  checks["floodAreas"]={"checked":len(areas.get("features",[])),
+   "passed":len(areas.get("features",[]))-len(invalid),"failed":len(invalid),
+   "failures":invalid,"unmappedWarnings":areas.get("metadata",{}).get("unmappedWarnings")}
+ except Exception as exc:
+  checks["floodAreas"]={"error":str(exc)}
+ if include_predictions and grid:
+  checks["aqiPredictions"]=await asyncio.to_thread(validate_predictions,grid,method)
+ checks["retrievedAt"]=datetime.now(timezone.utc).isoformat()
+ checks["scope"]="Every returned item in the listed collections, not all historical records ever published"
+ checks["disclaimer"]="Geometric/temporal validation and finite outputs are not proof of forecast accuracy"
+ return checks
