@@ -498,3 +498,42 @@ async def aqi_prediction(
  output["fittedAt"]=datetime.now(timezone.utc).isoformat()
  output["disclaimer"]="Independent fitted forecast, experimental, not an air-quality warning. Model holdout is evaluated one hour ahead, not at forecast horizon."
  return output
+
+
+_aqi_predictions_cache = {}
+_aqi_predictions_lock = asyncio.Lock()
+
+@app.get("/api/v1/predictions/aqi-grid")
+async def aqi_grid_predictions(variable:str=Query("european_aqi"),horizon:int=Query(24)):
+ if variable not in FIELDS or horizon not in (24,48,72):
+  raise HTTPException(422,"Unsupported variable or forecast horizon")
+ key=(variable,horizon)
+ now=datetime.now(timezone.utc)
+ async with _aqi_predictions_lock:
+  cached=_aqi_predictions_cache.get(key)
+  if cached and cached["expires"]>now:return cached["payload"]
+  grid=await spatial_aqi_grid()
+  entries=[]
+  unavailable=0
+  for feature in grid.get("features",[]):
+   props=feature.get("properties",{})
+   result=await asyncio.to_thread(train_aqi_forecast,props.get("hourly") or {},variable,horizon,now)
+   if result.get("available") and result.get("points"):
+    entries.append({"type":"Feature","geometry":feature["geometry"],"properties":{
+     "sampleLatitude":props.get("sampleLatitude"),"sampleLongitude":props.get("sampleLongitude"),
+     "predictedValue":result["points"][-1]["value"],
+     "predictionTime":result["points"][-1]["time"],
+     "validation":result["validation"],"model":result["model"],
+     "sourceForecastUsed":False,"historicalCount":result["historyCount"],
+     "source":"Locally fitted EcoMap Engage model using historical CAMS estimates"}})
+   else:unavailable+=1
+  payload={"type":"FeatureCollection","features":entries,"metadata":{
+   "variable":variable,"horizonHours":horizon,"fittedAt":now.isoformat(),
+   "model":"Ridge autoregression from past hourly samples (24 lags)",
+   "sourceForecastUsed":False,"historySource":"CAMS European modelled historic values via Open-Meteo",
+   "inputGridCount":len(grid.get("features",[])),"forecastGridCount":len(entries),
+   "unavailableCells":unavailable,"historicalInputType":"modelled, not observed monitoring sensor",
+   "evaluation":"Time-ordered holdout on one-hour-ahead samples; does not validate multi-hour horizon",
+   "disclaimer":"Experimental predictions, not official environmental alerts"}}
+  if entries:_aqi_predictions_cache[key]={"expires":now+timedelta(minutes=30),"payload":payload}
+  return payload
