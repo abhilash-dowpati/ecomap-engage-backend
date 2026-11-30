@@ -162,6 +162,52 @@ async def river_observed_history(station_reference: str=Path(...), days:int=Quer
 from datetime import date as history_date
 from annual_forecast import annual_forecast, flood_risk_forecast
 
+async def _hydrology_older_readings(reference,first,last):
+ """EA Hydrology long-term quality-controlled archive, mapped by stationReference.
+ No station, measure or values are guessed if the historic catalogue has no match.
+ """
+ root="https://environment.data.gov.uk/hydrology"
+ async with httpx.AsyncClient(timeout=35,follow_redirects=True) as client:
+  station_response=await client.get(root+"/id/stations",params={"stationReference":reference,"_limit":12})
+  station_response.raise_for_status()
+  candidates=station_response.json().get("items") or []
+  station=next((s for s in candidates if str(s.get("stationReference") or "").upper()==reference.upper()),None)
+  if not station:
+   return [],"EA Hydrology archive: stationReference not found"
+  measures=station.get("measures") or []
+  if isinstance(measures,dict):measures=[measures]
+  stage=next((m for m in measures if isinstance(m,dict) and
+    str(m.get("parameter") or "").lower()=="level" and
+    "stage" in str(m.get("qualifier") or "").lower()),None)
+  if stage is None:stage=next((m for m in measures if isinstance(m,dict) and
+     str(m.get("parameter") or "").lower()=="level"),None)
+  if not stage:
+   return [],"EA Hydrology archive: no matching water-level measure"
+  identifier=str(stage.get("notation") or "")
+  if not identifier:
+   identifier=str(stage.get("@id") or "").rstrip("/").split("/")[-1]
+  if not identifier or not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}",identifier):
+   return [],"EA Hydrology archive: valid stage-measure identifier unavailable"
+  address=root+"/id/measures/"+quote(identifier,safe="")+"/readings"
+  response=await client.get(address,params={
+   "mineq-date":str(first),"maxeq-date":str(last),"_limit":5000})
+  response.raise_for_status()
+  records=response.json().get("items") or []
+  if not isinstance(records,list):raise ValueError("Invalid archived level readings")
+  output={}
+  for row in records:
+   try:
+    raw=row.get("dateTime") or row.get("date")
+    stamp=datetime.fromisoformat(str(raw).replace("Z","+00:00"))
+    if stamp.tzinfo is None:stamp=stamp.replace(tzinfo=timezone.utc)
+    val=float(row["value"])
+    if not (-10000<val<10000) or not first<=stamp.date()<=last:continue
+    if row.get("quality") is not None and str(row.get("quality")).lower() in ("bad","fail","invalid"):continue
+    output[stamp.isoformat()]={"observedAt":stamp.isoformat(),"value":val,
+      "measure":identifier,"stationReference":reference}
+   except (TypeError,KeyError,ValueError,OverflowError):continue
+  return sorted(output.values(),key=lambda p:p["observedAt"]),address
+
 @app.get("/api/v1/river/history-range/{station_reference}")
 async def river_history_range(station_reference:str=Path(...),
                               start_date:history_date=Query(...),end_date:history_date=Query(...)):
@@ -169,6 +215,16 @@ async def river_history_range(station_reference:str=Path(...),
  today=datetime.now(timezone.utc).date()
  if start_date>end_date or end_date>today:raise HTTPException(422,"Invalid date range")
  if (end_date-start_date).days>30:raise HTTPException(422,"Select up to 31 days per request")
+ if end_date<(today-timedelta(days=27)):
+  try:
+   rows,source=await _hydrology_older_readings(ref,start_date,end_date)
+  except (httpx.HTTPError,ValueError) as exc:
+   log.warning("Archive unavailable for station %s: %s",ref,exc)
+   rows,source=[],"EA long-term archive unavailable"
+  return {"stationReference":ref,"source":source,"startDate":str(start_date),"endDate":str(end_date),
+   "items":rows,"count":len(rows),"truncated":len(rows)>=5000,"archiveType":"quality_controlled_hydrology",
+   "warning":("No matched historical observations in the EA Hydrology archive for this station and dates" if not rows else "Qualified historic readings; some stations have no archived values"),
+   "retrievedAt":datetime.now(timezone.utc).isoformat()}
  source=f"{BASE}/id/stations/{ref}/readings"
  try:
   async with httpx.AsyncClient(timeout=40,follow_redirects=True) as client:
