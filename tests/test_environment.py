@@ -4,6 +4,7 @@ from datetime import datetime, timezone, timedelta
 
 import numpy as np
 from aqi_forecast import train_aqi_forecast
+from annual_forecast import annual_forecast,flood_risk_forecast
 from validation import validate_points, validate_areas, validate_grid, validate_predictions, AREA_CODES
 from pathlib import Path
 
@@ -98,3 +99,29 @@ class RecordTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class AnnualReadinessTests(unittest.TestCase):
+    def test_sparse_actual_carbon_does_not_fabricate_forecast(self):
+        result=annual_forecast({"2024":3.4},metric="carbon")
+        self.assertFalse(result["available"])
+        self.assertEqual(result["historyCount"],1)
+
+    def test_sparse_waste_does_not_fabricate_forecast(self):
+        result=annual_forecast({"2023/24":20.2,"2024/25":21.2},metric="waste")
+        self.assertFalse(result["available"])
+
+    def test_valid_historical_sequence_respects_holdout(self):
+        records={str(y): 4.8-.12*(y-2010)+.01*np.sin(y) for y in range(2010,2025)}
+        result=annual_forecast(records,metric="carbon")
+        self.assertTrue("validation" in result or "reason" in result)
+        if result["available"]:
+            self.assertFalse(result["sourceForecastUsed"])
+            self.assertGreater(result["forecasts"][0]["year"],2024)
+
+    def test_missing_years_not_interpolated(self):
+        records={str(y):10+y/100 for y in range(2015,2025) if y!=2019}
+        self.assertFalse(annual_forecast(records)["available"])
+
+    def test_flood_risk_requires_ground_truth(self):
+        self.assertFalse(flood_risk_forecast()["available"])
+
