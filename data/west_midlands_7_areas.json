@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "title": "West Midlands metropolitan district annual environmental comparison",
+  "geography": "ONS Local Authority Districts December 2025 (BGC)",
+  "carbon": {
+    "metric": "territorial_greenhouse_gas_emissions_per_capita",
+    "units": "tCO2e/person/year",
+    "periodType": "calendar_year",
+    "year": "2024",
+    "publisher": "DESNZ (published statistics, values reproduced to one decimal place from ONS curated table)",
+    "sourceUrl": "https://www.gov.uk/government/statistics/uk-local-authority-and-regional-greenhouse-gas-emissions-statistics-2005-to-2024",
+    "comparisonUrl": "https://britainindata.co.uk/data/indicator/els-ghg-per-capita",
+    "dateType": "published annual"
+  },
+  "waste": {
+    "metric": "household_recycling_reuse_composting_rate",
+    "units": "%",
+    "periodType": "financial_year",
+    "year": "2024/25",
+    "publisher": "Defra Local Authority Collected Waste Management",
+    "sourceUrl": "https://www.gov.uk/government/statistics/local-authority-collected-waste-management-annual-results/local-authority-collected-waste-management-annual-results-202425",
+    "comparisonUrl": "https://recycle.co.uk/research/council-rates/regions/west-midlands/",
+    "dateType": "published annual"
+  },
+  "areas": [
+    {
+      "code": "E08000025",
+      "name": "Birmingham",
+      "carbon": {
+        "2024": 3.4
+      },
+      "waste": {
+        "2024/25": 20.3
+      }
+    },
+    {
+      "code": "E08000026",
+      "name": "Coventry",
+      "carbon": {
+        "2024": 3.3
+      },
+      "waste": {
+        "2024/25": 32
+      }
+    },
+    {
+      "code": "E08000027",
+      "name": "Dudley",
+      "carbon": {
+        "2024": 3
+      },
+      "waste": {
+        "2024/25": 39.2
+      }
+    },
+    {
+      "code": "E08000028",
+      "name": "Sandwell",
+      "carbon": {
+        "2024": 3.4
+      },
+      "waste": {
+        "2024/25": 30.6
+      }
+    },
+    {
+      "code": "E08000029",
+      "name": "Solihull",
+      "carbon": {
+        "2024": 4.9
+      },
+      "waste": {
+        "2024/25": 43.7
+      }
+    },
+    {
+      "code": "E08000030",
+      "name": "Walsall",
+      "carbon": {
+        "2024": 3.3
+      },
+      "waste": {
+        "2024/25": 32.3
+      }
+    },
+    {
+      "code": "E08000031",
+      "name": "Wolverhampton",
+      "carbon": {
+        "2024": 3.2
+      },
+      "waste": {
+        "2024/25": 32.7
+      }
+    }
+  ],
+  "notes": "Only released annual area measurements. 'Live' for this view means the most recently published official dataset, not live telemetry. Historical entries must be added only when verified. No interpolation or invented estimates."
+}
