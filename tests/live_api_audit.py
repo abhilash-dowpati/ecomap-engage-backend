@@ -1,0 +1,86 @@
+"""Integration audit against the deployed EcoMap Engage API.
+Run by GitHub Actions after deployment; no mock data or invented observations.
+"""
+import json
+import sys
+import time
+import urllib.request
+import urllib.error
+
+ROOT = "https://ecomap-engage-backend-production.up.railway.app"
+PATHS = [
+    "/api/v1/health",
+    "/api/v1/spatial/river-points",
+    "/api/v1/spatial/aqi-grid",
+    "/api/v1/spatial/seven-authorities",
+    "/api/v1/areas/seven-district-statistics",
+    "/api/v1/carbon/emissions",
+    "/api/v1/waste/management",
+    "/api/v1/spatial/flood-areas",
+    "/api/v1/spatial/flood-snapshot-trend",
+    "/api/v1/validation/spatial",
+    "/api/v1/predictions/aqi?latitude=52.4862&longitude=-1.8904&variable=european_aqi&horizon=24&method=ridge",
+    "/api/v1/predictions/aqi?latitude=52.4862&longitude=-1.8904&variable=european_aqi&horizon=24&method=random_forest",
+]
+errors = []
+def fetch(path, timeout=90):
+    for attempt in range(3):
+        try:
+            request = urllib.request.Request(ROOT+path, headers={"Accept": "application/json", "User-Agent": "EcoMapEngage-IntegrationAudit/1.0"})
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read())
+        except Exception as exc:
+            if attempt == 2:
+                errors.append({"endpoint":path,"error":str(exc)})
+            else:
+                time.sleep(4)
+    return None
+
+results = {}
+for path in PATHS:
+    payload = fetch(path)
+    if payload is None:
+        results[path]={"passed":False}
+        continue
+    entry = {"passed":True}
+    if path.endswith("river-points"):
+        entry["count"]=len(payload.get("features",[]))
+        if entry["count"]<1:errors.append({"endpoint":path,"error":"No station points returned"})
+    if path.endswith("aqi-grid"):
+        entry["count"]=len(payload.get("features",[]))
+        if entry["count"] != 63: errors.append({"endpoint":path,"error":"Expected 63 model sample cells"})
+    if path.endswith("seven-authorities"):
+        codes={f.get("properties",{}).get("areaCode") for f in payload.get("features",[])}
+        entry["codes"]=sorted(x for x in codes if x)
+        if len(codes)!=7:errors.append({"endpoint":path,"error":"Expected all 7 district polygons"})
+    if path.endswith("seven-district-statistics"):
+        entry["count"]=len(payload.get("areas",[]))
+        if entry["count"]!=7:errors.append({"endpoint":path,"error":"Expected all 7 annual district records"})
+    if path.endswith("flood-areas"):
+        entry["count"]=len(payload.get("features",[]))
+        entry["unmapped"]=payload.get("metadata",{}).get("unmappedWarnings")
+    if path.endswith("flood-snapshot-trend"):
+        entry["count"]=len(payload.get("points",[]))
+    if path.endswith("validation/spatial"):
+        entry["groups"]={k:{"checked":v.get("checked"),"failed":v.get("failed"),"error":v.get("error")}
+                         for k,v in payload.items() if isinstance(v,dict)}
+        for k,v in entry["groups"].items():
+            if v.get("failed") or v.get("error"):
+                errors.append({"endpoint":path,"error":f"{k}: {v}"})
+    if "/predictions/aqi?" in path:
+        entry["available"]=payload.get("available")
+        entry["model"]=payload.get("model")
+        entry["holdout"]=payload.get("validation")
+        entry["predictedPoints"]=len(payload.get("points",[]))
+        if payload.get("available"):
+            if payload.get("sourceForecastUsed") is not False or len(payload.get("points",[]))!=24:
+                errors.append({"endpoint":path,"error":"Invalid locally generated forecast points"})
+        else:
+            errors.append({"endpoint":path,"error":"Insufficient historical samples or model not available: "+str(payload.get("reason"))})
+    results[path]=entry
+    print(json.dumps({"endpoint":path,**entry},default=str),flush=True)
+
+report={"results":results,"errors":errors,"checkedEndpoints":len(PATHS),"ok":not errors}
+with open("live_audit_report.json","w",encoding="utf-8") as handle:json.dump(report,handle,indent=2)
+print("AUDIT SUMMARY:",json.dumps({"checked":len(PATHS),"errors":len(errors),"report":"live_audit_report.json"}))
+sys.exit(1 if errors else 0)
