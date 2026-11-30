@@ -42,7 +42,7 @@ async def collect(key):
    async with httpx.AsyncClient(timeout=25,follow_redirects=True) as client:
     response=await client.get(url,params=params); response.raise_for_status(); data=response.json()
    if not isinstance(data,dict) or 'error' in data: raise ValueError('invalid upstream response')
-   if key in ('river','flood') and not isinstance(data.get('items'),list): raise ValueError('missing items')
+   if key in ('river','river_extended','flood') and not isinstance(data.get('items'),list): raise ValueError('missing items')
    if key=='air' and not isinstance(data.get('current'),dict): raise ValueError('missing current')
    if key=='boundaries' and not data.get('features'): raise ValueError('missing boundary')
   except (httpx.HTTPError,ValueError):
@@ -51,7 +51,7 @@ async def collect(key):
   stamp=datetime.now(timezone.utc)
   async with await connect() as c:
    await c.execute('INSERT INTO environmental_snapshots(layer,fetched_at,source,payload) VALUES (%s,%s,%s,%s)',(key,stamp,str(response.url),Jsonb(data)))
-   if key=='river':
+   if key in ('river','river_extended'):
     for s in data['items']:
      sid=s.get('@id') or s.get('stationReference'); lat=s.get('lat'); lon=s.get('long')
      if sid and isinstance(lat,(int,float)) and isinstance(lon,(int,float)) and -90<=lat<=90 and -180<=lon<=180:
