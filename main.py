@@ -335,6 +335,78 @@ async def spatial_aqi_grid():
    log.warning("Grid source unavailable: %s",exc)
    raise HTTPException(502,"CAMS modelled AQI grid unavailable")
 
+
+# Historical CAMS Europe sampling grid. Explicit archive dates allow users to inspect
+# environmental model values from before the 7-day rolling live-model window.
+# Date-scoped HTTP requests are cached, never fabricated or interpolated.
+from datetime import date as calendar_date
+from collections import OrderedDict
+
+_HISTORY_START = calendar_date(2023,10,1)  # Earliest nominal CAMS Europe archive period; availability varies.
+_history_grid_cache = OrderedDict()
+_history_grid_lock = asyncio.Lock()
+
+@app.get("/api/v1/spatial/aqi-grid/history")
+async def spatial_aqi_grid_history(start_date:calendar_date=Query(...),end_date:calendar_date=Query(...)):
+ today=datetime.now(timezone.utc).date()
+ if start_date>end_date:raise HTTPException(422,"Start date must be on or before end date")
+ if start_date<_HISTORY_START or end_date>today:raise HTTPException(422,"Historical range must be between 2023-10-01 and today")
+ if (end_date-start_date).days>30:raise HTTPException(422,"Select at most 31 calendar days per historical query")
+ key=(str(start_date),str(end_date))
+ async with _history_grid_lock:
+  cached=_history_grid_cache.get(key)
+  if cached is not None:
+   _history_grid_cache.move_to_end(key)
+   return cached
+  positions=[(round(GRID_CENTER[0]+r*GRID_SPACING,4),round(GRID_CENTER[1]+col*GRID_SPACING,4))
+    for r in range(-GRID_HALF_HEIGHT,GRID_HALF_HEIGHT+1)
+    for col in range(-GRID_HALF_WIDTH,GRID_HALF_WIDTH+1)]
+  async def chunk(client,pts):
+   params={"latitude":",".join(str(p[0]) for p in pts),
+           "longitude":",".join(str(p[1]) for p in pts),
+           "hourly":GRID_VARIABLES,
+           "start_date":str(start_date),"end_date":str(end_date),
+           "domains":"cams_europe","timeformat":"unixtime","timezone":"GMT"}
+   response=await client.get(GRID_API,params=params)
+   response.raise_for_status()
+   data=response.json()
+   result=data if isinstance(data,list) else [data]
+   if len(result)!=len(pts):raise ValueError("Archived AQI sample count differs from requested points")
+   return result
+  try:
+   async with httpx.AsyncClient(timeout=75,follow_redirects=True) as client:
+    batches=await asyncio.gather(*(chunk(client,positions[i:i+16]) for i in range(0,len(positions),16)))
+   payload=[v for group in batches for v in group]
+  except (httpx.HTTPError,ValueError) as exc:
+   log.warning("Historical CAMS Europe query failed for %s..%s: %s",start_date,end_date,exc)
+   raise HTTPException(502,"Historical CAMS Europe source could not supply this range") from exc
+  features=[]
+  valid=0
+  for (lat,lon),item in zip(positions,payload):
+   hourly=item.get("hourly") or {}
+   times=hourly.get("time") or []
+   values=hourly.get("european_aqi") or []
+   count=sum(1 for v in values if isinstance(v,(int,float)) and v>=0)
+   valid+=bool(count)
+   features.append({"type":"Feature",
+       "geometry":_position_polygon(lat,lon),
+       "properties":{"sampleLatitude":lat,"sampleLongitude":lon,
+         "modelLatitude":item.get("latitude"),"modelLongitude":item.get("longitude"),
+         "hourly":hourly,"hourlyUnits":item.get("hourly_units"),
+         "validAQIHours":count,
+         "source":"Open-Meteo / CAMS Europe historic model archive",
+         "dataType":"historical_model_estimate"}})
+  result={"type":"FeatureCollection","features":features,
+    "metadata":{"source":GRID_API,"sourceModel":"CAMS Europe via Open-Meteo",
+     "startDate":str(start_date),"endDate":str(end_date),
+     "fetchedAt":datetime.now(timezone.utc).isoformat(),
+     "count":len(features),"cellsWithAQIData":valid,
+     "historicalType":"archived_model_estimates_not_sensor_observations",
+     "notes":"A grid cell is a 0.1 degree sampling tile, not a provider grid polygon. Missing values remain null."}}
+  _history_grid_cache[key]=result
+  while len(_history_grid_cache)>8:_history_grid_cache.popitem(last=False)
+  return result
+
 @app.get("/api/v1/spatial/flood-areas")
 async def spatial_flood_areas(limit:int=Query(25,ge=1,le=40)):
  # Use official polygon boundaries: never draw a guessed buffer or centroid as an area.
