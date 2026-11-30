@@ -477,7 +477,10 @@ async def aqi_prediction(
  longitude:float=Query(-1.8904,ge=-2.7,le=-1.1),
  variable:str=Query("european_aqi"),
  horizon:int=Query(24),
+ method:str=Query("ridge"),
 ):
+ if method not in ("ridge","random_forest"):
+  raise HTTPException(422,"Unsupported forecasting method")
  if variable not in FIELDS or horizon not in (24,48,72):
   raise HTTPException(422,"Unsupported AQI variable or forecast horizon")
  params={"latitude":latitude,"longitude":longitude,
@@ -491,7 +494,7 @@ async def aqi_prediction(
   if not isinstance(data.get("hourly"),dict):raise ValueError("Missing historical hours")
  except (httpx.HTTPError,ValueError,AttributeError):
   raise HTTPException(502,"Historical CAMS input unavailable")
- output=train_aqi_forecast(data["hourly"],variable,horizon)
+ output=await asyncio.to_thread(train_aqi_forecast,data["hourly"],variable,horizon,None,method)
  output["location"]={"latitude":latitude,"longitude":longitude}
  output["historicalSource"]="Open-Meteo CAMS Europe historical model estimates"
  output["historicalSourceUrl"]=str(response.url)
@@ -504,10 +507,11 @@ _aqi_predictions_cache = {}
 _aqi_predictions_lock = asyncio.Lock()
 
 @app.get("/api/v1/predictions/aqi-grid")
-async def aqi_grid_predictions(variable:str=Query("european_aqi"),horizon:int=Query(24)):
+async def aqi_grid_predictions(variable:str=Query("european_aqi"),horizon:int=Query(24),method:str=Query("ridge")):
  if variable not in FIELDS or horizon not in (24,48,72):
   raise HTTPException(422,"Unsupported variable or forecast horizon")
- key=(variable,horizon)
+ if method not in ("ridge","random_forest"):raise HTTPException(422,"Unsupported forecasting method")
+ key=(variable,horizon,method)
  now=datetime.now(timezone.utc)
  async with _aqi_predictions_lock:
   cached=_aqi_predictions_cache.get(key)
@@ -517,7 +521,7 @@ async def aqi_grid_predictions(variable:str=Query("european_aqi"),horizon:int=Qu
   unavailable=0
   for feature in grid.get("features",[]):
    props=feature.get("properties",{})
-   result=await asyncio.to_thread(train_aqi_forecast,props.get("hourly") or {},variable,horizon,now)
+   result=await asyncio.to_thread(train_aqi_forecast,props.get("hourly") or {},variable,horizon,now,method)
    if result.get("available") and result.get("points"):
     entries.append({"type":"Feature","geometry":feature["geometry"],"properties":{
      "sampleLatitude":props.get("sampleLatitude"),"sampleLongitude":props.get("sampleLongitude"),
@@ -529,7 +533,8 @@ async def aqi_grid_predictions(variable:str=Query("european_aqi"),horizon:int=Qu
    else:unavailable+=1
   payload={"type":"FeatureCollection","features":entries,"metadata":{
    "variable":variable,"horizonHours":horizon,"fittedAt":now.isoformat(),
-   "model":"Ridge autoregression from past hourly samples (24 lags)",
+   "model":("Ridge" if method=="ridge" else "Random Forest")+" autoregression from past hourly samples (24 lags)",
+   "method":method,
    "sourceForecastUsed":False,"historySource":"CAMS European modelled historic values via Open-Meteo",
    "inputGridCount":len(grid.get("features",[])),"forecastGridCount":len(entries),
    "unavailableCells":unavailable,"historicalInputType":"modelled, not observed monitoring sensor",
