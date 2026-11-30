@@ -7,13 +7,17 @@ fitting on the holdout targets.
 from datetime import datetime, timezone
 import numpy as np
 from sklearn.linear_model import Ridge
+from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
+from sklearn.metrics import accuracy_score
 
 FIELDS = {"european_aqi", "pm2_5", "pm10", "nitrogen_dioxide", "ozone"}
 LAGS = 24
 MIN_POINTS = 96
 MIN_TEST = 12
 
-def train_aqi_forecast(hourly, field="european_aqi", horizon=24, now=None):
+def train_aqi_forecast(hourly, field="european_aqi", horizon=24, now=None, method="ridge"):
+    if method not in ("ridge", "random_forest"):
+        return {"available": False, "reason": "Unknown model; use ridge or random_forest"}
     if field not in FIELDS or horizon not in (24, 48, 72):
         return {"available": False, "reason": "Unsupported parameter or horizon"}
     now = now or datetime.now(timezone.utc)
@@ -49,11 +53,24 @@ def train_aqi_forecast(hourly, field="european_aqi", horizon=24, now=None):
     split = len(targets) - max(MIN_TEST, int(round(0.2 * len(targets))))
     if split < 40:
         return {"available": False, "reason": "Insufficient history for chronological training/test split"}
-    model = Ridge(alpha=2.0).fit(X[:split], targets[:split])
+    model = (Ridge(alpha=2.0) if method == "ridge" else RandomForestRegressor(n_estimators=48, max_depth=10, min_samples_leaf=2, random_state=42, n_jobs=1))
+    model.fit(X[:split], targets[:split])
     predicted = np.maximum(0.0, model.predict(X[split:]))
     actual = targets[split:]
     model_mae = float(np.mean(np.abs(predicted - actual)))
     baseline_mae = float(np.mean(np.abs(X[split:, 0] - actual)))
+    # Optional next-hour AQI category classifier trained on the same historical time order.
+    classification = None
+    if field == "european_aqi" and len(set(int(v > 20) + int(v > 40) + int(v > 60) + int(v > 80) + int(v > 100) for v in targets[:split])) >= 2:
+        def category(v):
+            return sum(v > b for b in (20, 40, 60, 80, 100))
+        classes = np.asarray([category(v) for v in targets], dtype=int)
+        clf = RandomForestClassifier(n_estimators=48, max_depth=8, min_samples_leaf=2, random_state=42, n_jobs=1)
+        clf.fit(X[:split], classes[:split])
+        evaluation = clf.predict(X[split:])
+        classification = {"type": "experimental_aqi_category", "accuracy": round(float(accuracy_score(classes[split:], evaluation)), 3),
+                          "persistenceAccuracy": round(float(np.mean(np.asarray([category(v) for v in X[split:, 0]]) == classes[split:])), 3),
+                          "holdoutExamples": int(len(classes) - split)}
     # Only after holdout evaluation, refit for operational predictions.
     model.fit(X, targets)
     history = list(y[-LAGS:][::-1])
@@ -65,7 +82,9 @@ def train_aqi_forecast(hourly, field="european_aqi", horizon=24, now=None):
                          "value": round(next_value, 3), "stepHours": h})
     return {
         "available": True,
-        "model": "Ridge autoregression, 24 hourly lags",
+        "model": ("Ridge" if method == "ridge" else "Random Forest") + " autoregression, 24 hourly lags",
+        "method": method,
+        "classification": classification,
         "origin": "locally fitted from prior CAMS modelled hourly values",
         "sourceForecastUsed": False,
         "dataClass": "historical model estimates, not ground observations",
