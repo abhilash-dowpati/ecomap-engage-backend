@@ -335,7 +335,7 @@ async def spatial_aqi_grid():
 async def spatial_flood_areas(limit:int=Query(25,ge=1,le=40)):
  # Use official polygon boundaries: never draw a guessed buffer or centroid as an area.
  warnings=await collect("flood")
- items=[x for x in warnings["data"]["items"] if x.get("severityLevel") in (1,2,3)]
+ items=[x for x in warnings["data"]["items"] if str(x.get("severityLevel")) in ("1","2","3")]
  def region_match(item):
   label=" ".join(str(item.get(k) or "") for k in ("description","eaAreaName"))
   area=item.get("floodArea") or {}
@@ -346,7 +346,12 @@ async def spatial_flood_areas(limit:int=Query(25,ge=1,le=40)):
   area=warning.get("floodArea") or {}
   identifier=warning.get("floodAreaID") or (area.get("notation") if isinstance(area,dict) else None)
   if not identifier:return None
-  url=BASE+"/id/floodAreas/"+quote(str(identifier),safe="")+"/polygon"
+  polygon=area.get("polygon") if isinstance(area,dict) else None
+  if isinstance(polygon,dict):polygon=polygon.get("@id")
+  if isinstance(polygon,str) and polygon.startswith(BASE+"/"):
+   url=polygon
+  else:
+   url=BASE+"/id/floodAreas/"+quote(str(identifier),safe="")+"/polygon"
   try:
    response=await client.get(url,headers={"Accept":"application/geo+json, application/json"})
    response.raise_for_status()
