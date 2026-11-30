@@ -102,3 +102,101 @@ async def geojson():
 @app.get('/api/v1/layers')
 async def layers():
  return {'implemented':list(SOURCES),'pending':['emissions','waste_statistics','waste_sites'],'air_quality_type':'modelled'}
+
+
+# River observation history from the official Environment Agency monitoring API.
+# Separate from collection-time database snapshots, which cannot be treated as
+# retrospective observations.
+import re
+from datetime import timedelta
+from fastapi import Path
+
+STATION_REF = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+
+def _station_ref(reference):
+ if not STATION_REF.fullmatch(reference):
+  raise HTTPException(status_code=422, detail='Invalid station reference')
+ return reference
+
+async def _station_readings(reference, days):
+ reference=_station_ref(reference)
+ since=(datetime.now(timezone.utc)-timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
+ url=f'{BASE}/id/stations/{reference}/readings'
+ params={'since':since,'_limit':5000}
+ try:
+  async with httpx.AsyncClient(timeout=35,follow_redirects=True) as client:
+   resp=await client.get(url,params=params)
+   if resp.status_code==404: raise HTTPException(404,'Unknown Environment Agency station')
+   resp.raise_for_status()
+   payload=resp.json()
+  if not isinstance(payload.get('items'),list): raise ValueError('Invalid upstream readings')
+ except (httpx.HTTPError, ValueError):
+  raise HTTPException(502,'Official monitoring readings temporarily unavailable')
+ items=[]
+ for item in payload['items']:
+  try:
+   value=float(item['value'])
+   timestamp=datetime.fromisoformat(item['dateTime'].replace('Z','+00:00'))
+   if not -10000 < value < 10000: continue
+   measure=item.get('measure','')
+   if isinstance(measure,dict): measure=measure.get('@id','')
+   items.append({'observedAt':timestamp.isoformat(),'value':value,'measure':measure,'stationReference':reference})
+  except (KeyError,ValueError,TypeError,OverflowError): continue
+ # Some sites have more than one level-related measure; don't mix series.
+ group={}
+ for item in items: group.setdefault(item['measure'],[]).append(item)
+ if not group: return []
+ series=max(group.values(),key=len)
+ dedup={r['observedAt']:r for r in series}
+ return sorted(dedup.values(), key=lambda p:p['observedAt'])
+
+@app.get('/api/v1/river/history/{station_reference}')
+async def river_observed_history(station_reference: str=Path(...), days:int=Query(7,ge=1,le=14)):
+ rows=await _station_readings(station_reference,days)
+ return {'stationReference':station_reference,'source':'Environment Agency observed readings','historicalType':'actual_observations','days':days,'count':len(rows),'items':rows,'retrievedAt':datetime.now(timezone.utc).isoformat()}
+
+@app.get('/api/v1/predictions/river/{station_reference}')
+async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7,ge=3,le=14)):
+ # An explicitly experimental one-step-ahead lag regression, with a held-out
+ # chronological test and a persistence baseline. No prediction if evidence is thin.
+ rows=await _station_readings(station_reference,days)
+ if len(rows)<48:
+  return {'available':False,'reason':'At least 48 timestamped readings required','count':len(rows),'source':'Environment Agency','experimental':True}
+ from statistics import median, mean
+ times=[datetime.fromisoformat(r['observedAt']) for r in rows]
+ intervals=[(times[i]-times[i-1]).total_seconds() for i in range(1,len(times))]
+ interval=median(intervals)
+ if interval<=0 or interval>21600:
+  return {'available':False,'reason':'Monitoring cadence unsuitable for forecasting','count':len(rows),'experimental':True}
+ # Partition into contiguous runs, excluding irregular gaps before fitting.
+ values=[r['value'] for r in rows]
+ pairs=[]
+ for i in range(3,len(rows)):
+  if any((times[j]-times[j-1]).total_seconds() > 2*interval for j in range(i-2,i+1)): continue
+  pairs.append(([values[i-1],values[i-2],values[i-3]],values[i]))
+ if len(pairs)<36:
+  return {'available':False,'reason':'Insufficient continuous readings to train and validate','count':len(rows),'experimental':True}
+ try:
+  import numpy as np
+  from sklearn.linear_model import Ridge
+  X=np.array([p[0] for p in pairs],dtype=float)
+  y=np.array([p[1] for p in pairs],dtype=float)
+  split=max(24,int(len(X)*.8))
+  if len(X)-split<8: split=len(X)-8
+  model=Ridge(alpha=1.,fit_intercept=True).fit(X[:split],y[:split])
+  predicted=model.predict(X[split:])
+  error=float(np.mean(np.abs(predicted-y[split:])))
+  persistence=float(np.mean(np.abs(X[split:,0]-y[split:])))
+  # Refit on historical readings for live forecast after evaluation.
+  model.fit(X,y)
+  forecast=float(model.predict(np.array([values[-3:][::-1]],dtype=float))[0])
+  if not np.isfinite(forecast): raise ValueError('Nonfinite forecast')
+  point_time=(times[-1]+timedelta(seconds=interval)).isoformat()
+ except Exception:
+  raise HTTPException(503,'Prediction model could not be evaluated')
+ return {'available':True,'experimental':True,'notOfficialWarning':True,
+  'stationReference':station_reference,'source':'Environment Agency observed history',
+  'method':'Ridge autoregression (3 lags)','trainingSamples':split,'testSamples':len(X)-split,
+  'validation':'Chronological holdout','testMAE':round(error,4),'persistenceMAE':round(persistence,4),
+  'forecast':{'observedLast':rows[-1],'forecastAt':point_time,'value':round(forecast,4),'units':'same as selected station readings'},
+  'cadenceMinutes':round(interval/60,1),'historyCount':len(rows)}
