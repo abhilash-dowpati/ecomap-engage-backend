@@ -10,6 +10,7 @@ import urllib.error
 ROOT = "https://ecomap-engage-backend-production.up.railway.app"
 PATHS = [
     "/api/v1/health",
+    "/api/v1/sources/status",
     "/api/v1/spatial/river-points",
     "/api/v1/spatial/aqi-grid",
     "/api/v1/spatial/seven-authorities",
@@ -46,6 +47,14 @@ for path in PATHS:
         results[path]={"passed":False}
         continue
     entry = {"passed":True}
+    if path.endswith("sources/status"):
+        layer_status=payload.get("layers",{})
+        entry["sources"]={key:{"mode":v.get("dataType"),"retrievedAt":v.get("retrievedAt"),"period":v.get("reportingPeriod"),"stale":v.get("stale")} for key,v in layer_status.items()}
+        if set(("river","flood","air","carbon","waste"))-set(layer_status):
+            errors.append({"endpoint":path,"error":"Missing official source status for one or more layers"})
+        for key in ("carbon","waste"):
+            if layer_status.get(key,{}).get("dataType")!="official_published_annual":
+                errors.append({"endpoint":path,"error":"Annual dataset incorrectly classified as live: "+key})
     if path.endswith("river-points"):
         entry["count"]=len(payload.get("features",[]))
         if entry["count"]<100:errors.append({"endpoint":path,"error":"Extended river station coverage below 100 points"})
