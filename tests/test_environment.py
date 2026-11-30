@@ -1,0 +1,100 @@
+import unittest
+import json
+from datetime import datetime, timezone, timedelta
+
+import numpy as np
+from aqi_forecast import train_aqi_forecast
+from validation import validate_points, validate_areas, validate_grid, validate_predictions, AREA_CODES
+from pathlib import Path
+
+ROOT=Path(__file__).resolve().parents[1]
+
+class ModelTests(unittest.TestCase):
+    def setUp(self):
+        self.now=datetime(2026,11,30,12,tzinfo=timezone.utc)
+        start=(self.now-timedelta(hours=168)).timestamp()
+        stamps=[int(start+3600*i) for i in range(169)]
+        vals=[27+6*np.sin(i/12)+2*np.sin(i/4) for i in range(len(stamps))]
+        self.input={"time":stamps,"european_aqi":vals}
+
+    def test_ridge_future_is_independently_trained(self):
+        result=train_aqi_forecast(self.input,horizon=24,now=self.now,method="ridge")
+        self.assertTrue(result["available"],result)
+        self.assertFalse(result["sourceForecastUsed"])
+        self.assertEqual(len(result["points"]),24)
+        self.assertGreaterEqual(result["validation"]["modelMAE"],0)
+        self.assertGreater(datetime.fromisoformat(result["points"][0]["time"]),self.now-timedelta(hours=1))
+        self.assertTrue(all(np.isfinite(p["value"]) for p in result["points"]))
+
+    def test_random_forest_and_classification(self):
+        result=train_aqi_forecast(self.input,horizon=24,now=self.now,method="random_forest")
+        self.assertTrue(result["available"],result)
+        self.assertIn("Random Forest",result["model"])
+        self.assertIsNotNone(result["classification"])
+        self.assertGreaterEqual(result["classification"]["accuracy"],0)
+        self.assertLessEqual(result["classification"]["accuracy"],1)
+
+    def test_future_source_values_are_not_used(self):
+        augmented={k:list(v) for k,v in self.input.items()}
+        for i in range(1,73):
+            augmented["time"].append(int(self.now.timestamp()+i*3600))
+            augmented["european_aqi"].append(999.0)
+        original=train_aqi_forecast(self.input,now=self.now,method="ridge")
+        with_future=train_aqi_forecast(augmented,now=self.now,method="ridge")
+        self.assertEqual(original["points"],with_future["points"])
+
+    def test_missing_input_rejected(self):
+        result=train_aqi_forecast({"time":[int(self.now.timestamp())],"european_aqi":[30]},now=self.now)
+        self.assertFalse(result["available"])
+
+    def test_invalid_method_rejected(self):
+        self.assertFalse(train_aqi_forecast(self.input,method="not_a_model")["available"])
+
+
+class RecordTests(unittest.TestCase):
+    def test_every_annual_district_record(self):
+        d=json.loads((ROOT/"data/west_midlands_7_areas.json").read_text())
+        self.assertEqual({x["code"] for x in d["areas"]},AREA_CODES)
+        self.assertEqual(len(d["areas"]),7)
+        for a in d["areas"]:
+            self.assertIn("2024",a["carbon"])
+            self.assertIn("2024/25",a["waste"])
+            for metric in ("carbon","waste"):
+                for value in a[metric].values():
+                    self.assertTrue(np.isfinite(float(value)))
+                    self.assertGreaterEqual(float(value),0)
+                    if metric=="waste":self.assertLessEqual(float(value),100)
+
+    def test_all_station_points(self):
+        features=[{"geometry":{"type":"Point","coordinates":[-1.89+i*.001,52.48]},
+                   "properties":{"stationReference":str(i)}} for i in range(100)]
+        self.assertEqual(validate_points({"features":features})["passed"],100)
+
+    def test_duplicate_station_detected(self):
+        point={"geometry":{"type":"Point","coordinates":[-1.9,52.4]},
+               "properties":{"stationReference":"same"}}
+        self.assertEqual(validate_points({"features":[point,point]})["failed"],1)
+
+    def test_all_areas_polygon_joins(self):
+        d=json.loads((ROOT/"data/west_midlands_7_areas.json").read_text())
+        features=[{"geometry":{"type":"Polygon","coordinates":[[[-2,52],[-1,52],[-1,53],[-2,52]]]},
+                   "properties":{"areaCode":a["code"]}} for a in d["areas"]]
+        self.assertEqual(validate_areas({"features":features},d)["passed"],7)
+
+    def test_grid_all_sample_cells(self):
+        now=int(datetime.now(timezone.utc).timestamp())
+        times=[now-(120-i)*3600 for i in range(121)]
+        features=[]
+        for j in range(63):
+            features.append({"geometry":{"type":"Polygon","coordinates":[[[-2,52],[-1,52],[-1,53],[-2,52]]]},
+             "properties":{"sampleLatitude":52.1+j*.01,"sampleLongitude":-1.9,
+              "hourly":{"time":times,**{name:[20.0]*len(times) for name in
+                   ("european_aqi","pm2_5","pm10","nitrogen_dioxide","ozone")}}}})
+        summary=validate_grid({"features":features})
+        self.assertEqual(summary["passed"],63)
+        results=validate_predictions({"features":features},method="ridge")
+        self.assertEqual(results["checked"],63)
+        self.assertEqual(results["passed"],63)
+
+if __name__=="__main__":
+    unittest.main()
