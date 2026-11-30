@@ -156,6 +156,74 @@ async def river_observed_history(station_reference: str=Path(...), days:int=Quer
  rows=await _station_readings(station_reference,days)
  return {'stationReference':station_reference,'source':'Environment Agency observed readings','historicalType':'actual_observations','days':days,'count':len(rows),'items':rows,'retrievedAt':datetime.now(timezone.utc).isoformat()}
 
+
+# Historical river station observations, date-scoped. The EA public near-real-time
+# monitoring API may not retain observations for every historical day; never invent them.
+from datetime import date as history_date
+from annual_forecast import annual_forecast, flood_risk_forecast
+
+@app.get("/api/v1/river/history-range/{station_reference}")
+async def river_history_range(station_reference:str=Path(...),
+                              start_date:history_date=Query(...),end_date:history_date=Query(...)):
+ ref=_station_ref(station_reference)
+ today=datetime.now(timezone.utc).date()
+ if start_date>end_date or end_date>today:raise HTTPException(422,"Invalid date range")
+ if (end_date-start_date).days>30:raise HTTPException(422,"Select up to 31 days per request")
+ source=f"{BASE}/id/stations/{ref}/readings"
+ try:
+  async with httpx.AsyncClient(timeout=40,follow_redirects=True) as client:
+   response=await client.get(source,params={"startdate":str(start_date),"enddate":str(end_date),"_limit":5000})
+   if response.status_code==404:raise HTTPException(404,"Unknown station")
+   response.raise_for_status()
+   payload=response.json()
+  if not isinstance(payload.get("items"),list):raise ValueError("Malformed EA response")
+ except (httpx.HTTPError,ValueError) as e:
+  raise HTTPException(502,"Environment Agency historical reading request failed") from e
+ groups={}
+ for raw in payload["items"]:
+  try:
+   instant=datetime.fromisoformat(str(raw["dateTime"]).replace("Z","+00:00"))
+   value=float(raw["value"])
+   if not (-10000<value<10000) or not start_date<=instant.date()<=end_date:continue
+   measure=raw.get("measure") or ""
+   if isinstance(measure,dict):measure=measure.get("@id") or ""
+   if not isinstance(measure,str):continue
+   groups.setdefault(measure,{})[instant.isoformat()]={"observedAt":instant.isoformat(),"value":value,
+      "measure":measure,"stationReference":ref}
+  except (KeyError,TypeError,ValueError,OverflowError):continue
+ chosen=max(groups.values(),key=len) if groups else {}
+ items=sorted(chosen.values(),key=lambda o:o["observedAt"])
+ return {"stationReference":ref,"source":source,"startDate":str(start_date),"endDate":str(end_date),
+  "items":items,"count":len(items),"truncated":len(payload["items"])>=5000,
+  "warning":"Older Environment Agency readings may not be retained in this public API; missing readings have not been estimated",
+  "retrievedAt":datetime.now(timezone.utc).isoformat()}
+
+@app.get("/api/v1/predictions/annual/{metric}")
+async def predict_annual_environment(metric:str,method:str=Query("ridge"),
+                                     years_ahead:int=Query(1,ge=1,le=3)):
+ if metric not in ("carbon","waste"):raise HTTPException(404,"Unknown annual metric")
+ if method not in ("ridge","random_forest"):raise HTTPException(422,"Unknown model")
+ source=await seven_district_statistics()
+ predictions=[]
+ for area in source["areas"]:
+  rows=area.get(metric) or {}
+  prediction=await asyncio.to_thread(annual_forecast,rows,metric,method,years_ahead)
+  predictions.append({"areaCode":area["code"],"name":area["name"],"historicalYears":len(rows),
+                      **prediction})
+ return {"metric":metric,"publisher":source[metric]["publisher"],"sourceUrl":source[metric]["sourceUrl"],
+  "reportingPeriod":source[metric]["year"],"yearsAhead":years_ahead,"model":method,
+  "historicalType":"official published annual figures",
+  "dataCompleteness":"Only verified years included in this deployment; source history must be expanded before training",
+  "districts":predictions}
+
+@app.get("/api/v1/predictions/flood-risk")
+async def predict_flood_risk():
+ # Never equate stored warning counts with geolocated flood-event ground truth.
+ trend=await flood_snapshot_trend(limit=100)
+ return {"source":"Environment Agency warnings and locally stored snapshots",
+  "snapshotCount":len(trend.get("items",[])) if isinstance(trend,dict) else 0,
+  **flood_risk_forecast()}
+
 @app.get('/api/v1/predictions/river/{station_reference}')
 async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7,ge=3,le=14), method:str=Query('ridge')):
  if method not in ('ridge','random_forest'):raise HTTPException(422,'Unknown model method')
