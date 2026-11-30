@@ -1,0 +1,31 @@
+{
+  "dataset": "Birmingham household waste reuse, recycling or composting",
+  "source": "Defra annual local authority collected waste statistics; UK Parliament answer and Birmingham City Council annual report for earlier years",
+  "sourceUrl": "https://www.gov.uk/government/statistics/local-authority-collected-waste-management-annual-results/local-authority-collected-waste-management-annual-results-202425",
+  "area": "Birmingham",
+  "areaCode": "E08000025",
+  "geography": "local_authority",
+  "metric": "household_recycling_rate",
+  "unit": "percent",
+  "periodType": "financial_year",
+  "latestPeriod": "2024/25",
+  "publicationDate": "2026-03-31",
+  "timeSeries": [
+    {
+      "period": "2022/23",
+      "value": 22.9,
+      "sourceUrl": "https://questions-statements.parliament.uk/written-questions/detail/2025-02-24/32937"
+    },
+    {
+      "period": "2023/24",
+      "value": 22.7,
+      "sourceUrl": "https://www.birmingham.gov.uk/download/downloads/id/30834/director_of_public_health_annual_report_2025.pdf"
+    },
+    {
+      "period": "2024/25",
+      "value": 20.3,
+      "sourceUrl": "https://www.gov.uk/government/statistics/local-authority-collected-waste-management-annual-results/local-authority-collected-waste-management-annual-results-202425"
+    }
+  ],
+  "notes": "Annual local-authority recycling rate; not a continuous real-time reading. Records shown are verified selected periods, not a complete year-by-year series."
+}
