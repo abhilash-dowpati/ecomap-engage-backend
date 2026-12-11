@@ -40,3 +40,7 @@ The current seven-area carbon comparison contains 2024 observations only. To cre
 Install dependencies with `pip install -r requirements.txt`, set `DATABASE_URL`, and run `uvicorn main:app --reload`. Use one worker for background collection and configure a data-retention policy before long-running publication. Refer to the FastAPI docs for request/response schemas.
 
 For dissertation reproducibility, retain dataset publication dates, source URLs, area-code mapping, environmental metadata, sampling resolution, model holdout design and missing-data handling.
+
+## AQI forecast evaluation
+
+The one-hour holdout is distinct from recursive 24-, 48- or 72-hour endpoint evaluation. A fixed training prefix is used; at least five later forecast origins are required, with up to 16 evenly spaced origins. The persistence baseline is the last available value at each origin. MAE and RMSE are calculated in the original variable units. Overlapping test windows are correlated; results are descriptive, not independent estimates. CAMS values are model estimates, not sensor ground truth. No unsupported horizon score is substituted when history is insufficient.

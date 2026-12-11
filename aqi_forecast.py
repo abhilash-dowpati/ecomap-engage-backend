@@ -15,6 +15,46 @@ LAGS = 24
 MIN_POINTS = 96
 MIN_TEST = 12
 
+def evaluate_recursive_horizon(y, horizon, method):
+    """Fixed chronological training prefix; rolling test origins, no future inputs.
+    Test endpoints are compared with the value at their own forecast origin.
+    Overlapping forecast windows are correlated; these are descriptive errors.
+    """
+    min_prefix = LAGS + 40
+    last_origin = len(y) - 1 - horizon
+    if last_origin < min_prefix + 4:
+        return {"available": False, "horizonHours": horizon,
+                "reason": "Insufficient continuous history for at least five held-out origins"}
+    prefix = max(min_prefix, min(int(len(y)*0.6), last_origin - 4))
+    # A fixed model is fitted to the training prefix only. No refitting on test labels.
+    X = np.asarray([y[i-LAGS:i][::-1] for i in range(LAGS, prefix)], dtype=float)
+    model = (Ridge(alpha=2.0) if method == "ridge" else
+             RandomForestRegressor(n_estimators=48,max_depth=10,min_samples_leaf=2,random_state=42,n_jobs=1))
+    model.fit(X,y[LAGS:prefix])
+    origins = np.arange(prefix-1, last_origin+1, dtype=int)
+    # Bounded, deterministic evenly spaced origins keep online grid evaluation feasible.
+    if len(origins)>16:
+        origins=origins[np.linspace(0,len(origins)-1,16,dtype=int)]
+    lags=np.asarray([y[i-LAGS+1:i+1][::-1] for i in origins],dtype=float)
+    baseline=y[origins]
+    trajectory=[]
+    for _ in range(horizon):
+        predicted=np.maximum(0.0,model.predict(lags))
+        trajectory.append(predicted)
+        lags=np.column_stack((predicted,lags[:,:-1]))
+    actual=y[origins+horizon]
+    errors=trajectory[-1]-actual
+    baseline_errors=baseline-actual
+    mae=float(np.mean(np.abs(errors)))
+    base_mae=float(np.mean(np.abs(baseline_errors)))
+    return {"available":True,"horizonHours":horizon,"testOrigins":int(len(origins)),
+            "trainingHours":int(prefix),"design":"fixed chronological training prefix; recursive forecasts from held-out rolling origins",
+            "modelMAE":round(mae,4),"modelRMSE":round(float(np.sqrt(np.mean(errors**2))),4),
+            "persistenceMAE":round(base_mae,4),"persistenceRMSE":round(float(np.sqrt(np.mean(baseline_errors**2))),4),
+            "beatsPersistence":bool(mae<base_mae),
+            "relativeMAEImprovementPercent":round(100*(base_mae-mae)/base_mae,2) if base_mae>0 else None,
+            "caveat":"Overlapping origins are not independent; evaluation uses modelled CAMS data, not ground sensors."}
+
 def train_aqi_forecast(hourly, field="european_aqi", horizon=24, now=None, method="ridge"):
     if method not in ("ridge", "random_forest"):
         return {"available": False, "reason": "Unknown model; use ridge or random_forest"}
@@ -26,6 +66,8 @@ def train_aqi_forecast(hourly, field="european_aqi", horizon=24, now=None, metho
     values = hourly.get(field) or []
     pairs = []
     for stamp, value in zip(times, values):
+        if isinstance(value,bool) or isinstance(stamp,bool):
+            continue
         try:
             stamp = float(stamp)
             val = float(value)
@@ -71,6 +113,7 @@ def train_aqi_forecast(hourly, field="european_aqi", horizon=24, now=None, metho
         classification = {"type": "experimental_aqi_category", "accuracy": round(float(accuracy_score(classes[split:], evaluation)), 3),
                           "persistenceAccuracy": round(float(np.mean(np.asarray([category(v) for v in X[split:, 0]]) == classes[split:])), 3),
                           "holdoutExamples": int(len(classes) - split)}
+    horizon_validation = evaluate_recursive_horizon(y, horizon, method)
     # Only after holdout evaluation, refit for operational predictions.
     model.fit(X, targets)
     history = list(y[-LAGS:][::-1])
@@ -96,5 +139,6 @@ def train_aqi_forecast(hourly, field="european_aqi", horizon=24, now=None, metho
                        "modelMAE": round(model_mae, 3),
                        "persistenceMAE": round(baseline_mae, 3),
                        "beatsPersistence": bool(model_mae < baseline_mae)},
+        "horizonValidation": horizon_validation,
         "points": forecast
     }
