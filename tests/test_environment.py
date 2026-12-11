@@ -3,7 +3,7 @@ import json
 from datetime import datetime, timezone, timedelta
 
 import numpy as np
-from aqi_forecast import train_aqi_forecast
+from aqi_forecast import train_aqi_forecast, evaluate_recursive_horizon
 from annual_forecast import annual_forecast,flood_risk_forecast
 from validation import validate_points, validate_areas, validate_grid, validate_predictions, AREA_CODES
 from pathlib import Path
@@ -151,3 +151,40 @@ class AnnualReadinessTests(unittest.TestCase):
     def test_flood_risk_requires_ground_truth(self):
         self.assertFalse(flood_risk_forecast()["available"])
 
+
+class HorizonValidationTests(unittest.TestCase):
+    def test_all_requested_horizons_have_separate_metrics(self):
+        y=np.asarray([30+7*np.sin(i/12)+0.01*i for i in range(240)])
+        for h in (24,48,72):
+            r=evaluate_recursive_horizon(y,h,"ridge")
+            self.assertTrue(r["available"],r)
+            self.assertEqual(r["horizonHours"],h)
+            self.assertGreaterEqual(r["testOrigins"],5)
+            self.assertGreaterEqual(r["modelRMSE"]+0.0001,r["modelMAE"])
+            self.assertGreaterEqual(r["persistenceRMSE"]+0.0001,r["persistenceMAE"])
+    def test_insufficient_history_is_explicit(self):
+        r=evaluate_recursive_horizon(np.arange(96,dtype=float),72,"ridge")
+        self.assertFalse(r["available"])
+        self.assertNotIn("modelMAE",r)
+    def test_constant_series_no_division_by_zero(self):
+        r=evaluate_recursive_horizon(np.full(200,20.),48,"ridge")
+        self.assertTrue(r["available"])
+        self.assertEqual(r["modelMAE"],0)
+        self.assertEqual(r["persistenceMAE"],0)
+        self.assertIsNone(r["relativeMAEImprovementPercent"])
+    def test_persistence_is_origin_value(self):
+        r=evaluate_recursive_horizon(np.arange(240,dtype=float),48,"ridge")
+        self.assertEqual(r["persistenceMAE"],48.0)
+        self.assertEqual(r["persistenceRMSE"],48.0)
+    def test_random_forest_horizon_metrics_are_finite(self):
+        r=evaluate_recursive_horizon(np.arange(170,dtype=float),72,"random_forest")
+        self.assertTrue(r["available"],r)
+        self.assertTrue(np.isfinite(r["modelRMSE"]))
+    def test_horizon_metrics_ignore_future_provider_values(self):
+        now=datetime(2026,11,30,12,tzinfo=timezone.utc)
+        times=[int(now.timestamp())-3600*(168-i) for i in range(169)]
+        values=[30+7*np.sin(i/12) for i in range(169)]
+        a=train_aqi_forecast({"time":times,"european_aqi":values},horizon=72,now=now)
+        b=train_aqi_forecast({"time":times+[int(now.timestamp())+3600],"european_aqi":values+[999.]},horizon=72,now=now)
+        self.assertEqual(a["horizonValidation"],b["horizonValidation"])
+        self.assertEqual(a["points"],b["points"])

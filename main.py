@@ -269,7 +269,7 @@ async def predict_annual_environment(metric:str,method:str=Query("ridge"),
  return {"metric":metric,"publisher":source[metric]["publisher"],"sourceUrl":source[metric]["sourceUrl"],
   "reportingPeriod":source[metric]["year"],"yearsAhead":years_ahead,"model":method,
   "historicalType":"official published annual figures",
-  "dataCompleteness":"Only verified years included in this deployment; source history must be expanded before training",
+  "dataCompleteness":"Only verified years included; sparse series are not forecast",
   "districts":predictions}
 
 @app.get("/api/v1/predictions/flood-risk")
@@ -277,7 +277,7 @@ async def predict_flood_risk():
  # Never equate stored warning counts with geolocated flood-event ground truth.
  trend=await flood_snapshot_trend(limit=100)
  return {"source":"Environment Agency warnings and locally stored snapshots",
-  "snapshotCount":len(trend.get("items",[])) if isinstance(trend,dict) else 0,
+  "snapshotCount":len(trend.get("points",[])) if isinstance(trend,dict) else 0,
   **flood_risk_forecast()}
 
 @app.get('/api/v1/predictions/river/{station_reference}')
@@ -579,7 +579,7 @@ async def spatial_flood_areas(limit:int=Query(25,ge=1,le=40)):
  return {"type":"FeatureCollection","features":features,
   "metadata":{"fetchedAt":warnings["fetchedAt"],"stale":warnings["stale"],"source":"Environment Agency",
    "spatialType":"official_warning_polygon","warningsConsidered":len(candidate),
-   "unmappedWarnings":len(candidate)-len(geometries) if "geometries" in locals() else len(candidate),
+   "unmappedWarnings":sum(g is None for g in geometries) if "geometries" in locals() else len(candidate),
    "featureCount":len(features),"limited":len(items)>len(candidate),
    "notes":"Only polygons returned by official service are included; missing polygons must not be interpreted as no risk."}}
 
@@ -699,7 +699,7 @@ async def aqi_prediction(
  output["historicalSource"]="Open-Meteo CAMS Europe historical model estimates"
  output["historicalSourceUrl"]=str(response.url)
  output["fittedAt"]=datetime.now(timezone.utc).isoformat()
- output["disclaimer"]="Independent fitted forecast, experimental, not an air-quality warning. Model holdout is evaluated one hour ahead, not at forecast horizon."
+ output["disclaimer"]="Independent fitted forecast, experimental, not an air-quality warning. One-hour holdout and separate recursive horizon validation are provided when history permits."
  return output
 
 
@@ -727,7 +727,7 @@ async def aqi_grid_predictions(variable:str=Query("european_aqi"),horizon:int=Qu
      "sampleLatitude":props.get("sampleLatitude"),"sampleLongitude":props.get("sampleLongitude"),
      "predictedValue":result["points"][-1]["value"],
      "predictionTime":result["points"][-1]["time"],
-     "validation":result["validation"],"model":result["model"],
+     "validation":result["validation"],"horizonValidation":result.get("horizonValidation"),"model":result["model"],
      "sourceForecastUsed":False,"historicalCount":result["historyCount"],
      "source":"Locally fitted EcoMap Engage model using historical CAMS estimates"}})
    else:unavailable+=1
@@ -738,7 +738,7 @@ async def aqi_grid_predictions(variable:str=Query("european_aqi"),horizon:int=Qu
    "sourceForecastUsed":False,"historySource":"CAMS European modelled historic values via Open-Meteo",
    "inputGridCount":len(grid.get("features",[])),"forecastGridCount":len(entries),
    "unavailableCells":unavailable,"historicalInputType":"modelled, not observed monitoring sensor",
-   "evaluation":"Time-ordered holdout on one-hour-ahead samples; does not validate multi-hour horizon",
+   "evaluation":"One-hour holdout plus separate recursive validation at the selected horizon when sufficient history exists",
    "disclaimer":"Experimental predictions, not official environmental alerts"}}
   if entries:_aqi_predictions_cache[key]={"expires":now+timedelta(minutes=30),"payload":payload}
   return payload
