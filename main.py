@@ -119,6 +119,15 @@ def _station_ref(reference):
   raise HTTPException(status_code=422, detail='Invalid station reference')
  return reference
 
+
+def _select_level_series(groups):
+ # EA measure notations carry parameter and qualifier, e.g. -level-stage-.
+ candidates=[(str(key).lower(),rows) for key,rows in groups.items()
+             if re.search(r"(?:^|[-/])level(?:[-/]|$)",str(key).lower())]
+ if not candidates:return []
+ stage=[item for item in candidates if "-stage-" in item[0]]
+ return max(stage or candidates,key=lambda item:len(item[1]))[1]
+
 async def _station_readings(reference, days):
  reference=_station_ref(reference)
  since=(datetime.now(timezone.utc)-timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -147,7 +156,7 @@ async def _station_readings(reference, days):
  group={}
  for item in items: group.setdefault(item['measure'],[]).append(item)
  if not group: return []
- series=max(group.values(),key=len)
+ series=_select_level_series(group)
  dedup={r['observedAt']:r for r in series}
  return sorted(dedup.values(), key=lambda p:p['observedAt'])
 
@@ -160,7 +169,7 @@ async def river_observed_history(station_reference: str=Path(...), days:int=Quer
 # Historical river station observations, date-scoped. The EA public near-real-time
 # monitoring API may not retain observations for every historical day; never invent them.
 from datetime import date as history_date
-from annual_forecast import annual_forecast, flood_risk_forecast
+from annual_forecast import annual_forecast, flood_risk_forecast, evaluate_annual_horizon
 
 async def _hydrology_older_readings(reference,first,last):
  """EA Hydrology long-term quality-controlled archive, mapped by stationReference.
@@ -247,7 +256,7 @@ async def river_history_range(station_reference:str=Path(...),
    groups.setdefault(measure,{})[instant.isoformat()]={"observedAt":instant.isoformat(),"value":value,
       "measure":measure,"stationReference":ref}
   except (KeyError,TypeError,ValueError,OverflowError):continue
- chosen=max(groups.values(),key=len) if groups else {}
+ chosen=_select_level_series(groups) or {}
  items=sorted(chosen.values(),key=lambda o:o["observedAt"])
  return {"stationReference":ref,"source":source,"startDate":str(start_date),"endDate":str(end_date),
   "items":items,"count":len(items),"truncated":len(payload["items"])>=5000,
@@ -264,8 +273,9 @@ async def predict_annual_environment(metric:str,method:str=Query("ridge"),
  for area in source["areas"]:
   rows=area.get(metric) or {}
   prediction=await asyncio.to_thread(annual_forecast,rows,metric,method,years_ahead)
+  horizon_metrics=await asyncio.to_thread(evaluate_annual_horizon,rows,metric,method,years_ahead)
   predictions.append({"areaCode":area["code"],"name":area["name"],"historicalYears":len(rows),
-                      **prediction})
+                      **prediction,"horizonValidation":horizon_metrics})
  return {"metric":metric,"publisher":source[metric]["publisher"],"sourceUrl":source[metric]["sourceUrl"],
   "reportingPeriod":source[metric]["year"],"yearsAhead":years_ahead,"model":method,
   "historicalType":"official published annual figures",
@@ -298,7 +308,7 @@ async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7
  values=[r['value'] for r in rows]
  pairs=[]
  for i in range(3,len(rows)):
-  if any((times[j]-times[j-1]).total_seconds() > 2*interval for j in range(i-2,i+1)): continue
+  if any(abs((times[j]-times[j-1]).total_seconds()-interval)>max(1,0.1*interval) for j in range(i-2,i+1)): continue
   pairs.append(([values[i-1],values[i-2],values[i-3]],values[i]))
  if len(pairs)<36:
   return {'available':False,'reason':'Insufficient continuous readings to train and validate','count':len(rows),'experimental':True}
@@ -315,6 +325,10 @@ async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7
   predicted=model.predict(X[split:])
   error=float(np.mean(np.abs(predicted-y[split:])))
   persistence=float(np.mean(np.abs(X[split:,0]-y[split:])))
+  rmse=float(np.sqrt(np.mean((predicted-y[split:])**2)))
+  persistence_rmse=float(np.sqrt(np.mean((X[split:,0]-y[split:])**2)))
+  if any(abs(v-interval)>max(1,0.1*interval) for v in intervals[-2:]):
+   return {'available':False,'reason':'Most recent readings are not contiguous at the station cadence','historyCount':len(rows),'experimental':True}
   # Refit on historical readings for live forecast after evaluation.
   model.fit(X,y)
   forecast=float(model.predict(np.array([values[-3:][::-1]],dtype=float))[0])
@@ -326,8 +340,9 @@ async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7
   'stationReference':station_reference,'source':'Environment Agency observed history',
   'method':('Ridge' if method=='ridge' else 'Random Forest')+' autoregression (3 lags)','trainingSamples':split,'testSamples':len(X)-split,
   'validation':'Chronological holdout','testMAE':round(error,4),'persistenceMAE':round(persistence,4),
+  'testRMSE':round(rmse,4),'persistenceRMSE':round(persistence_rmse,4),'beatsPersistence':error<persistence,
   'forecast':{'observedLast':rows[-1],'forecastAt':point_time,'value':round(forecast,4),'units':'same as selected station readings'},
-  'cadenceMinutes':round(interval/60,1),'historyCount':len(rows)}
+  'cadenceMinutes':round(interval/60,1),'historyCount':len(rows),'sourceForecastUsed':False}
 
 
 # Published local-authority annual records, supplied as versioned source-cited files.

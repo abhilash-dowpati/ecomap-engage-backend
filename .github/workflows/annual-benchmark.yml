@@ -1,0 +1,20 @@
+name: Annual environmental benchmark
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy==2.2.6 scikit-learn==1.7.2
+      - run: python -m scripts.annual_benchmark
+      - uses: actions/upload-artifact@v4
+        with:
+          name: annual-environmental-benchmark
+          path: annual_results/

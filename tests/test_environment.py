@@ -188,3 +188,24 @@ class HorizonValidationTests(unittest.TestCase):
         b=train_aqi_forecast({"time":times+[int(now.timestamp())+3600],"european_aqi":values+[999.]},horizon=72,now=now)
         self.assertEqual(a["horizonValidation"],b["horizonValidation"])
         self.assertEqual(a["points"],b["points"])
+
+
+class AnnualHorizonEvaluationTests(unittest.TestCase):
+    def test_carbon_all_districts_models_horizons(self):
+        from annual_forecast import evaluate_annual_horizon
+        data=json.loads((ROOT/"data/west_midlands_7_areas.json").read_text())
+        for district in data["areas"]:
+            for model in ("ridge","random_forest"):
+                for horizon in (1,2,3):
+                    result=evaluate_annual_horizon(district["carbon"],"carbon",model,horizon)
+                    self.assertTrue(result["available"],result)
+                    self.assertEqual(result["testOrigins"],14-horizon)
+                    self.assertGreaterEqual(result["modelRMSE"]+0.0001,result["modelMAE"])
+                    self.assertEqual(max(result["originYears"])+horizon,2024)
+    def test_sparse_annual_data_not_forecast(self):
+        from annual_forecast import evaluate_annual_horizon
+        self.assertFalse(evaluate_annual_horizon({"2023/24":20,"2024/25":22},"waste","ridge",1)["available"])
+    def test_linear_persistence_at_requested_horizon(self):
+        from annual_forecast import evaluate_annual_horizon
+        result=evaluate_annual_horizon({str(y):float(y-2000) for y in range(2005,2025)},"carbon","ridge",3)
+        self.assertEqual(result["persistenceMAE"],3)
