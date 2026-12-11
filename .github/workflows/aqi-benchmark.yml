@@ -1,0 +1,23 @@
+name: Archived AQI dissertation benchmark
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy==2.2.6 scikit-learn==1.7.2
+      - name: Evaluate archived observations at every grid location
+        run: python -m scripts.aqi_benchmark
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dissertation-aqi-benchmark
+          path: benchmark_results/
+          if-no-files-found: warn
