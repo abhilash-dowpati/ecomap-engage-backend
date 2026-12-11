@@ -209,3 +209,31 @@ class AnnualHorizonEvaluationTests(unittest.TestCase):
         from annual_forecast import evaluate_annual_horizon
         result=evaluate_annual_horizon({str(y):float(y-2000) for y in range(2005,2025)},"carbon","ridge",3)
         self.assertEqual(result["persistenceMAE"],3)
+
+
+class RiverHorizonTests(unittest.TestCase):
+    def test_recursive_river_horizons(self):
+        from river_forecast import river_forecast
+        now=datetime(2026,11,30,12,tzinfo=timezone.utc)
+        rows=[{"observedAt":(now-timedelta(minutes=15*(239-i))).isoformat(),"value":float(1+.15*np.sin(i/16))} for i in range(240)]
+        for method in ("ridge","random_forest"):
+            for h in (1,4,12):
+                result=river_forecast(rows,method,h,now)
+                self.assertTrue(result["available"],result)
+                self.assertEqual(len(result["points"]),h)
+                self.assertEqual(result["horizonMinutes"],15*h)
+                self.assertGreaterEqual(result["testRMSE"]+0.0001,result["testMAE"])
+                self.assertFalse(result["sourceForecastUsed"])
+    def test_stale_and_irregular_latest_are_rejected(self):
+        from river_forecast import river_forecast
+        now=datetime(2026,11,30,12,tzinfo=timezone.utc)
+        rows=[{"observedAt":(now-timedelta(minutes=15*(120-i))).isoformat(),"value":float(i)} for i in range(120)]
+        self.assertFalse(river_forecast(rows,now=now)["available"])
+        rows[-1]["observedAt"]=now.isoformat()
+        self.assertFalse(river_forecast(rows,now=now)["available"])
+    def test_future_provider_records_are_ignored(self):
+        from river_forecast import river_forecast
+        now=datetime(2026,11,30,12,tzinfo=timezone.utc)
+        rows=[{"observedAt":(now-timedelta(minutes=15*(119-i))).isoformat(),"value":float(i)/100} for i in range(120)]
+        future={"observedAt":(now+timedelta(minutes=15)).isoformat(),"value":999.}
+        self.assertEqual(river_forecast(rows,now=now),river_forecast(rows+[future],now=now))

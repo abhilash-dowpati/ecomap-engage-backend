@@ -290,59 +290,14 @@ async def predict_flood_risk():
   "snapshotCount":len(trend.get("points",[])) if isinstance(trend,dict) else 0,
   **flood_risk_forecast()}
 
+from river_forecast import river_forecast
+
 @app.get('/api/v1/predictions/river/{station_reference}')
-async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(7,ge=3,le=14), method:str=Query('ridge')):
- if method not in ('ridge','random_forest'):raise HTTPException(422,'Unknown model method')
- # An explicitly experimental one-step-ahead lag regression, with a held-out
- # chronological test and a persistence baseline. No prediction if evidence is thin.
+async def river_ml_prediction(station_reference: str=Path(...), days:int=Query(14,ge=3,le=14), method:str=Query('ridge'), steps:int=Query(1)):
+ if method not in ('ridge','random_forest') or steps not in (1,4,12):raise HTTPException(422,'Unknown model or unsupported interval horizon')
  rows=await _station_readings(station_reference,days)
- if len(rows)<48:
-  return {'available':False,'reason':'At least 48 timestamped readings required','count':len(rows),'source':'Environment Agency','experimental':True}
- from statistics import median, mean
- times=[datetime.fromisoformat(r['observedAt']) for r in rows]
- intervals=[(times[i]-times[i-1]).total_seconds() for i in range(1,len(times))]
- interval=median(intervals)
- if interval<=0 or interval>21600:
-  return {'available':False,'reason':'Monitoring cadence unsuitable for forecasting','count':len(rows),'experimental':True}
- # Partition into contiguous runs, excluding irregular gaps before fitting.
- values=[r['value'] for r in rows]
- pairs=[]
- for i in range(3,len(rows)):
-  if any(abs((times[j]-times[j-1]).total_seconds()-interval)>max(1,0.1*interval) for j in range(i-2,i+1)): continue
-  pairs.append(([values[i-1],values[i-2],values[i-3]],values[i]))
- if len(pairs)<36:
-  return {'available':False,'reason':'Insufficient continuous readings to train and validate','count':len(rows),'experimental':True}
- try:
-  import numpy as np
-  from sklearn.linear_model import Ridge
-  X=np.array([p[0] for p in pairs],dtype=float)
-  y=np.array([p[1] for p in pairs],dtype=float)
-  split=max(24,int(len(X)*.8))
-  if len(X)-split<8: split=len(X)-8
-  from sklearn.ensemble import RandomForestRegressor
-  model=Ridge(alpha=1.,fit_intercept=True) if method=='ridge' else RandomForestRegressor(n_estimators=48,max_depth=9,min_samples_leaf=2,random_state=42,n_jobs=1)
-  model.fit(X[:split],y[:split])
-  predicted=model.predict(X[split:])
-  error=float(np.mean(np.abs(predicted-y[split:])))
-  persistence=float(np.mean(np.abs(X[split:,0]-y[split:])))
-  rmse=float(np.sqrt(np.mean((predicted-y[split:])**2)))
-  persistence_rmse=float(np.sqrt(np.mean((X[split:,0]-y[split:])**2)))
-  if any(abs(v-interval)>max(1,0.1*interval) for v in intervals[-2:]):
-   return {'available':False,'reason':'Most recent readings are not contiguous at the station cadence','historyCount':len(rows),'experimental':True}
-  # Refit on historical readings for live forecast after evaluation.
-  model.fit(X,y)
-  forecast=float(model.predict(np.array([values[-3:][::-1]],dtype=float))[0])
-  if not np.isfinite(forecast): raise ValueError('Nonfinite forecast')
-  point_time=(times[-1]+timedelta(seconds=interval)).isoformat()
- except Exception:
-  raise HTTPException(503,'Prediction model could not be evaluated')
- return {'available':True,'experimental':True,'notOfficialWarning':True,
-  'stationReference':station_reference,'source':'Environment Agency observed history',
-  'method':('Ridge' if method=='ridge' else 'Random Forest')+' autoregression (3 lags)','trainingSamples':split,'testSamples':len(X)-split,
-  'validation':'Chronological holdout','testMAE':round(error,4),'persistenceMAE':round(persistence,4),
-  'testRMSE':round(rmse,4),'persistenceRMSE':round(persistence_rmse,4),'beatsPersistence':error<persistence,
-  'forecast':{'observedLast':rows[-1],'forecastAt':point_time,'value':round(forecast,4),'units':'same as selected station readings'},
-  'cadenceMinutes':round(interval/60,1),'historyCount':len(rows),'sourceForecastUsed':False}
+ result=await asyncio.to_thread(river_forecast,rows,method,steps)
+ return {"stationReference":station_reference,**result}
 
 
 # Published local-authority annual records, supplied as versioned source-cited files.
